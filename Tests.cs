@@ -42,7 +42,7 @@ class Tests {
         var desktop=System.Windows.Forms.SystemInformation.VirtualScreen;
         var outside=new Rectangle(desktop.Left-512,desktop.Top-512,32,32);
         var display=new DisplayInfo {Bounds=outside};
-        using(var mask=new DisplayGuard(display,new Preferences {Delay=180},2)) {
+        using(var mask=new DisplayGuard(display,new Preferences {Delay=180},2,new FakeBrightness().Panel)) {
             mask.ApplySample(Motion.Result.First);
             mask.Bounds=outside;
             mask.Show();
@@ -72,11 +72,39 @@ class Tests {
             Check("explicit wake during interruption",hides==3 && !mask.Visible);
         }
     }
+    // Deterministic clock. The simulated panel echoes a command but ignores
+    // its physical effect if a previous transition hasn't finished.
     sealed class FakeBrightness : IBrightnessDevice {
-        internal int Value=50,Writes;
-        internal bool Fail;
-        public int Read() {return Value;}
-        public void Set(int value) {if(Fail) throw new IOException();Value=value;Writes++;}
+        internal int Value=70,Output=70,Writes,Duration,ReadFailures;
+        internal long Time,Finished=-5000;
+        internal bool Fail,Violation;
+        internal Action DuringSet;
+        internal readonly BrightnessQueue Queue;
+        internal readonly PanelBrightness Panel;
+        internal FakeBrightness() {
+            Queue=new BrightnessQueue(()=>Time);
+            Panel=new PanelBrightness(Queue,this);
+        }
+        public int Read() {
+            if(ReadFailures>0) {ReadFailures--;throw new IOException();}
+            return Value;
+        }
+        public void Set(int value) {
+            var gap=Time-Finished;
+            if(gap<1200) Violation=true;
+            Writes++;
+            if(DuringSet!=null) DuringSet();
+            Time+=Duration;
+            Finished=Time;
+            if(Fail) throw new IOException();
+            if(gap>=1100) Output=value;
+            Value=value;
+        }
+        internal void Advance(int ms=1200) {
+            Time+=ms;
+            Queue.Pump();
+        }
+        internal void Settle() {Queue.Pump();Advance();}
     }
     static void TestBrightness() {
         const string path=@"\\?\DISPLAY#Panel#4&A&UID12#{guid}";
@@ -84,48 +112,211 @@ class Tests {
         Check("other connector excluded",!WmiBrightness.Matches(path,@"DISPLAY\PANEL\4&A&UID123_0"));
         Check("invalid path excluded",!WmiBrightness.Matches(null,"") && !WmiBrightness.Matches("x","x"));
         var settings=new Preferences {Delay=60,Brightness=15};
-        var device=new FakeBrightness();
-        using(var mask=new DisplayGuard(new DisplayInfo(),settings,3,device)) {
+        var d=new FakeBrightness();
+        using(var mask=new DisplayGuard(new DisplayInfo(),settings,3,d.Panel)) {
             mask.ApplySample(Motion.Result.Still);
             mask.ApplySample(Motion.Result.Still);
-            Check("no early dim",!mask.Protected && device.Writes==0);
+            Check("no early dim",!mask.Protected && d.Writes==0);
             mask.Protect();
-            Check("dim without a black window",mask.Protected && !mask.Visible && device.Value==15);
+            Check("producer only submits target",d.Writes==0 && mask.Protected && !mask.Dimmed);
+            d.Settle();
+            Check("dim without a black window",mask.Dimmed && !mask.Visible && d.Value==15);
             mask.ApplySample(Motion.Result.Moving);
             mask.ApplySample(Motion.Result.Still);
             mask.SuspendCapture();
-            Check("flash and interruption preserve brightness",device.Writes==1 && device.Value==15);
+            Check("flash and interruption preserve brightness",d.Writes==1 && d.Value==15);
             mask.HandleOverlay(OverlayProbe.State.Activity);
-            Check("cursor layer restores brightness",!mask.Protected && device.Value==50 && device.Writes==2);
+            d.Settle();
+            Check("cursor layer restores brightness",!mask.Protected && d.Value==70 && d.Writes==2);
             mask.ApplySample(Motion.Result.Still);
             mask.Protect();
+            d.Queue.Pump();
             mask.ApplySample(Motion.Result.Moving);
             mask.ApplySample(Motion.Result.Moving);
-            Check("motion restores brightness",device.Value==50 && !mask.Protected);
-            mask.Protect();
-            device.Value=39;
-            mask.Wake("input");
-            Check("manual change wins",device.Value==39 && !mask.Protected);
-            device.Value=8;
-            int writes=device.Writes;
-            mask.Protect();
-            mask.Wake("input");
-            Check("never brighten a dimmer display",device.Value==8 && writes==device.Writes);
-            device.Value=45;
-            device.Fail=true;
-            mask.Protect();
-            Check("no black fallback on WMI failure",!mask.Visible && !mask.Protected && device.Value==45);
-            device.Fail=false;
-            mask.Protect();
-            Check("read current value at each dim",device.Value==15);
+            d.Advance(1199);
+            Check("motion restore waits for interval",d.Value==15 && !mask.Protected);
+            d.Advance(1);d.Advance();
+            Check("motion restores brightness",d.Value==70 && !mask.Protected);
+            mask.Protect();d.Queue.Pump();
+            d.Value=39;
+            mask.Wake("input");d.Advance();
+            Check("manual change wins",d.Value==39 && !mask.Protected);
+            Check("manual change drops pending command",!d.Queue.Pending && d.Panel.TakeError()=="Яркость изменена");
+            d.Value=8;
+            int writes=d.Writes;
+            mask.Protect();d.Settle();
+            mask.Wake("input");d.Settle();
+            Check("never brighten a dimmer display",d.Value==8 && writes==d.Writes);
+            d.Value=45;
+            d.Fail=true;
+            mask.Protect();d.Settle();d.Advance();d.Advance();
+            mask.Tick();d.Settle();
+            Check("failed writes are bounded",d.Writes==writes+3 && !d.Violation);
+            Check("no black fallback on WMI failure",!mask.Visible && !mask.Protected && d.Value==45);
+            d.Fail=false;
+            mask.Protect();d.Queue.Pump();
+            Check("read current value at each dim",d.Value==15);
         }
-        Check("dispose restores on exit or pause",device.Value==45);
+        d.Advance(1199);
+        Check("dispose respects interval",d.Value==15);
+        d.Advance(1);d.Advance();
+        Check("dispose restores on exit or pause",d.Value==45 && !d.Queue.Pending && !d.Violation);
+    }
+    static void TestPointerBrightness() {
+        var panel=new Rectangle(-800,0,800,600);
+        var other=new Rectangle(0,0,800,600);
+        var inside=panel.Location;
+        var outside=other.Location;
+        var settings=new Preferences {Delay=60,Brightness=15,PointerDelayMs=400};
+        var d=new FakeBrightness();
+        using(var mask=new DisplayGuard(new DisplayInfo {Bounds=panel},settings,2,d.Panel)) {
+            Func<Point,bool> move=delegate(Point mouse) {
+                bool ready=mask.CheckPointer(mouse,other,false,d.Time);
+                d.Queue.Pump();
+                return ready;
+            };
+            mask.ApplySample(Motion.Result.Still);
+            mask.Protect();d.Settle();
+            Check("hover brightens when queue free",!move(inside) && mask.WaitingForPointer &&
+                !mask.Dimmed && mask.Protected && d.Value==70);
+            d.Time+=200;move(inside);
+            Check("hover movement does not rewrite brightness",d.Writes==2);
+            d.Time+=199;
+            Check("exit at 399ms submits dim",move(outside) && !mask.Dimmed && d.Value==70);
+            d.Advance(800);
+            Check("no early dim",d.Value==70);
+            d.Advance(1);
+            Check("one direct lowering",d.Value==15 && d.Output==15 && d.Writes==3);
+            d.Time+=100;move(inside);
+            d.Time+=60;move(outside);
+            d.Advance(1040);
+            Check("no late brighten after short visit",mask.Dimmed && d.Writes==3 && d.Output==15);
+            mask.ApplySample(Motion.Result.Still);
+            Check("no new delay after crossing",mask.Dimmed && mask.Status=="Яркость 15%");
+            move(inside);d.Time+=400;
+            Check("exit at deadline commits visit",!move(outside) && !mask.WaitingForPointer && d.Value==70);
+            mask.Wake("input");d.Advance();
+            Check("committing visit does not flash",!mask.Protected && d.Value==70 && d.Writes==4);
+            mask.Protect();d.Queue.Pump();
+            d.Time+=100;move(inside);
+            Check("click commits visit",!mask.CheckPointer(inside,other,true,++d.Time) && !mask.WaitingForPointer);
+            mask.Wake("input");move(outside);d.Advance();d.Advance();
+            Check("no dim on exit after click",d.Value==70 && !mask.Protected);
+            mask.Protect();d.Settle();
+            move(inside);
+            Check("focus commits visit",!mask.CheckPointer(outside,panel,false,++d.Time) && !mask.WaitingForPointer);
+            mask.Wake("input");d.Advance();
+            Check("no dim on focus",d.Value==70);
+            mask.Protect();d.Settle();
+            move(inside);d.Value=45;
+            d.Time+=50;move(outside);d.Advance();
+            Check("manual level wins on early exit",!mask.Protected && d.Value==45);
+            mask.Tick();
+            mask.Protect();d.Settle();move(inside);
+            Check("fresh original level after manual change",d.Value==45 && !mask.Dimmed);
+        }
+        d.Advance();
+        Check("exit during preview keeps normal level",d.Value==45 && !d.Violation && !d.Queue.Pending);
+    }
+    static void TestRapidPointer() {
+        var panel=new Rectangle(-800,0,800,600);
+        var other=new Rectangle(0,0,800,600);
+        var settings=new Preferences {Delay=10,Brightness=15,PointerDelayMs=400};
+        var d=new FakeBrightness();
+        using(var mask=new DisplayGuard(new DisplayInfo {Bounds=panel},settings,2,d.Panel)) {
+            mask.ApplySample(Motion.Result.Still);
+            mask.Protect();d.Settle();
+            for(int i=0;i<20;i++) {
+                mask.CheckPointer(panel.Location,other,false,d.Time);d.Queue.Pump();
+                d.Time+=25;
+                mask.CheckPointer(other.Location,other,false,d.Time);d.Queue.Pump();
+                d.Time+=30;
+            }
+            Check("20 crossings cause one brighten",d.Writes==2 && d.Value==70);
+            d.Advance(99);
+            Check("last exit respects fixed interval",d.Value==70);
+            d.Advance(1);
+            Check("burst ends in one dim",d.Value==15 && d.Writes==3);
+            d.Time+=20;mask.CheckPointer(panel.Location,other,false,d.Time);
+            d.Time+=75;mask.CheckPointer(other.Location,other,false,d.Time);
+            d.Time+=100;mask.CheckPointer(panel.Location,other,false,d.Time);
+            d.Time+=410;
+            Check("second visit can commit",!mask.CheckPointer(panel.Location,other,false,d.Time) && !mask.WaitingForPointer);
+            mask.Wake("input");d.Advance();d.Advance();
+            Check("no delayed dim after committed visit",d.Writes==4 && d.Value==70 && !mask.Protected);
+            mask.Protect();d.Settle();
+            mask.CheckPointer(panel.Location,other,false,d.Time);d.Queue.Pump();
+            d.Time+=100;mask.CheckPointer(other.Location,other,false,d.Time);
+            mask.HandleOverlay(OverlayProbe.State.Activity);d.Advance();
+            Check("overlay cancels pending return",d.Writes==6 && d.Value==70 && !mask.Protected && !d.Violation);
+        }
+    }
+    static void TestQueue() {
+        var d=new FakeBrightness {Duration=170};
+        var b=d.Panel;
+        b.Dim(15);b.Restore();d.Queue.Pump();
+        Check("cancel before dispatch",!d.Queue.Pending && d.Writes==0);
+        b.Dim(15);
+        d.DuringSet=delegate {
+            d.DuringSet=null;
+            b.Preview(true);
+            d.Queue.Pump();
+        };
+        d.Queue.Pump();
+        Check("no nested writes during WMI call",d.Writes==1 && d.Value==15);
+        d.Advance(1199);
+        Check("interval starts after completion",d.Writes==1);
+        d.Advance(1);
+        Check("latest request survives in-flight write",d.Writes==2 && d.Output==70);
+        b.Preview(false);b.Preview(true);d.Advance();
+        Check("no redundant write at latest target",d.Writes==2 && !b.Pending);
+        b.Preview(false);d.Queue.Pump();
+        d.Value=70;d.Advance();
+        Check("dropped dim retried through queue",d.Output==15 && d.Writes==4);
+        d.Value=70;b.Preview(true);
+        d.Advance();
+        Check("stale read does not suppress reversal",d.Writes==5 && d.Output==70);
+        b.Restore();d.Value=15;d.Advance();
+        Check("restore checked after wake",!b.Active && d.Value==70 && !d.Violation);
+        d.Value=52;d.Advance();
+        Check("manual adjustment stops retries",!d.Queue.Pending && d.Value==52);
+        b.Dim(15);d.Queue.Pump();b.Restore();
+        d.ReadFailures=1;d.Advance();
+        Check("restore survives transient read error",b.Pending && d.Value==15);
+        d.Advance();d.Advance();
+        Check("restore completes after read error",!b.Pending && d.Value==52 && !d.Violation);
+        var second=new FakeBrightness();
+        var panel2=new PanelBrightness(d.Queue,second);
+        b.Dim(15);panel2.Dim(10);d.Queue.Pump();
+        Check("one writer across displays",d.Value==15 && second.Writes==0);
+        d.Advance(1199);
+        Check("second display respects global interval",second.Writes==0);
+        d.Advance(1);d.Advance();
+        Check("independent targets for separate displays",d.Value==15 && second.Value==10 && !d.Queue.Pending);
+        Check("display recreation preserves slot",Object.ReferenceEquals(d.Queue.ForDisplay("panel"),d.Queue.ForDisplay("PANEL")));
+        d=new FakeBrightness();b=d.Panel;
+        b.Dim(15);d.Settle();
+        var random=new Random(7);
+        bool ok=true;
+        for(int i=0;i<10000;i++) {
+            d.Time+=random.Next(1,151);
+            bool show=random.Next(2)==0;
+            b.Preview(show);
+            int before=d.Writes;
+            d.Queue.Pump();
+            if(d.Writes!=before && d.Output!=(show?70:15)) ok=false;
+        }
+        b.Preview(false);d.Advance();d.Advance();
+        Check("10000 requests respect spacing and last target",ok && !d.Violation && !d.Queue.Pending && d.Output==15);
     }
     [STAThread]
     static void Main() {
         TestUpdates();
         TestCoveredDisplay();
         TestBrightness();
+        TestPointerBrightness();
+        TestRapidPointer();
+        TestQueue();
         Check("internal laptop connection",InternalDisplay.Embedded(0x80000000) && InternalDisplay.Embedded(11));
         Check("exclude HDMI and external DP",!InternalDisplay.Embedded(5) && !InternalDisplay.Embedded(10));
         var testFolder=Path.Combine(Path.GetTempPath(),"OLED-Guard-"+Guid.NewGuid().ToString("N"));
@@ -143,6 +334,17 @@ class Tests {
             Check("initial delay",Preferences.Read(prefs).Delay==180 && Preferences.Read(prefs,true).Delay==10);
             File.WriteAllText(prefs,"DelaySeconds=60\nPaused=True\nAutoHide=False\n");
             var saved=Preferences.Read(prefs,true);
+            Check("default cursor delay for older configurations",saved.PointerDelayMs==500);
+            foreach(int ms in new[]{100,200,400,500,1000}) {
+                saved.PointerDelayMs=ms;
+                saved.Save(prefs);
+                var restored=Preferences.Read(prefs);
+                Check("cursor delay persists "+ms,restored.PointerDelayMs==ms && restored.Delay==60);
+            }
+            File.WriteAllText(prefs,"PointerDelayMs=0\nBrightness=15\nDelaySeconds=60");
+            var invalidPointer=Preferences.Read(prefs);
+            Check("invalid cursor delay isolated",invalidPointer.PointerDelayMs==500 &&
+                invalidPointer.Brightness==15 && invalidPointer.Delay==60);
             Check("old configuration retains black mode",saved.Brightness==0);
             saved.Brightness=15;
             saved.Save(prefs);
@@ -237,19 +439,29 @@ class Tests {
         Check("focus on OLED",!Guard.MayCover(panel,cursor,panel));
         Check("cursor on OLED",!Guard.MayCover(panel,new Point(-1,1500),other));
         Check("using external",Guard.MayCover(panel,cursor,other));
-        var visit=new PointerVisit();
         var edge=new Point(-1,300);
+        var pointerSettings=new Preferences();
+        var visit=new PointerVisit(pointerSettings);
+        Check("five cursor delays",String.Join(",",Preferences.PointerDelays)=="100,200,400,500,1000");
+        foreach(int ms in Preferences.PointerDelays) {
+            pointerSettings.PointerDelayMs=ms;
+            visit.Enter(100);
+            Check("short visit stays protected "+ms,!visit.Ready(panel,edge,other,false,99+ms) && visit.Pending);
+            Check("wake at threshold "+ms,!visit.Ready(panel,edge,other,false,100+ms) && !visit.Pending);
+            Check("exit resets cursor delay "+ms,visit.Ready(panel,cursor,other,false,101+ms) && !visit.Pending);
+        }
+        pointerSettings.PointerDelayMs=400;
         Check("no new mask on brief entry",!visit.Ready(panel,edge,other,false,100) && visit.Pending);
-        Check("movement within grace",!visit.Ready(panel,new Point(-100,400),other,false,630) && visit.Pending);
-        Check("brief crossing keeps timer",visit.Ready(panel,cursor,other,false,690) && !visit.Pending);
+        Check("movement within grace",!visit.Ready(panel,new Point(-100,400),other,false,330) && visit.Pending);
+        Check("brief crossing keeps timer",visit.Ready(panel,cursor,other,false,390) && !visit.Pending);
         Check("new visit gets own grace",!visit.Ready(panel,edge,other,false,800) && visit.Pending);
-        Check("749ms stays covered",!visit.Ready(panel,edge,other,false,1549) && visit.Pending);
-        Check("750ms wakes",!visit.Ready(panel,edge,other,false,1550) && !visit.Pending);
+        Check("399ms stays covered",!visit.Ready(panel,edge,other,false,1199) && visit.Pending);
+        Check("400ms wakes",!visit.Ready(panel,edge,other,false,1200) && !visit.Pending);
         Check("remaining on panel keeps it awake",!visit.Ready(panel,edge,other,false,2500) && !visit.Pending);
         visit.Leave();
         visit.Enter(3000);
-        visit.Enter(3700);
-        Check("mouse moves do not extend grace",!visit.Ready(panel,edge,other,false,3751) && !visit.Pending);
+        visit.Enter(3350);
+        Check("mouse moves do not extend grace",!visit.Ready(panel,edge,other,false,3401) && !visit.Pending);
         visit.Leave();
         visit.Ready(panel,edge,other,false,4000);
         Check("button bypasses grace",!visit.Ready(panel,edge,other,true,4001) && !visit.Pending);
@@ -258,7 +470,7 @@ class Tests {
         Check("unknown focus fails open",!visit.Ready(panel,edge,Rectangle.Empty,false,4200) && !visit.Pending);
         Check("overlay focus alone keeps cover",visit.Ready(panel,cursor,panel,false,4201,true));
         Check("pointer grace under overlay",!visit.Ready(panel,edge,panel,false,4202,true) && visit.Pending);
-        Check("pointer wakes under overlay",!visit.Ready(panel,edge,panel,false,4952,true) && !visit.Pending);
+        Check("pointer wakes under overlay",!visit.Ready(panel,edge,panel,false,4602,true) && !visit.Pending);
         Check("other monitor drag ignored",visit.Ready(panel,cursor,other,true,4500) && !visit.Pending);
         var portrait=new Rectangle(2560,-255,1080,1920);
         Check("independent screens",Guard.MayCover(portrait,cursor,other) &&

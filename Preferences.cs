@@ -5,6 +5,7 @@ using System.Collections.Generic;
 
 internal sealed class Preferences {
     internal static readonly int[] Delays={10,30,60,180,300,600};
+    internal static readonly int[] PointerDelays={100,200,400,500,1000};
     internal static readonly int[] Modes={0,5,10,15,20};
     internal static string FilePath {
         get {return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -12,6 +13,7 @@ internal sealed class Preferences {
     }
     internal readonly HashSet<string> Selected=new HashSet<string>{"Internal"};
     internal int Delay=180;
+    internal int PointerDelayMs=500;
     internal int Brightness; // 0 selects the black window, never a hardware level.
     internal bool Paused,CheckUpdates=true,AutoHide=true;
     internal bool HideBar(string id) {return AutoHide && Selected.Contains(id);}
@@ -61,6 +63,9 @@ internal sealed class Preferences {
                     case "DelaySeconds":
                         if(int.TryParse(value,out delay) && Array.IndexOf(Delays,delay)>=0) p.Delay=delay;
                         break;
+                    case "PointerDelayMs":
+                        if(int.TryParse(value,out delay) && Array.IndexOf(PointerDelays,delay)>=0) p.PointerDelayMs=delay;
+                        break;
                     case "Paused":
                         if(bool.TryParse(value,out flag)) p.Paused=flag;
                         break;
@@ -92,7 +97,7 @@ internal sealed class Preferences {
         try {
             string[] lines={"Paused="+Paused,"CheckUpdates="+CheckUpdates,
                 "Monitors="+String.Join(",",Selected),"DelaySeconds="+Delay,"AutoHide="+AutoHide,
-                "Brightness="+Brightness};
+                "Brightness="+Brightness,"PointerDelayMs="+PointerDelayMs};
             File.WriteAllLines(temp,lines,Encoding.UTF8);
             if(File.Exists(path)) File.Replace(temp,path,null);
             else File.Move(temp,path);

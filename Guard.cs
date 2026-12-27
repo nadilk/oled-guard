@@ -8,15 +8,22 @@ using System.Collections.Generic;
 
 internal sealed class Guard : Form {
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point mouse);
     const string InstanceName=@"Local\nadilk.OLED-Guard";
     const string ExitSignal=InstanceName+".Exit";
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
+    readonly System.Windows.Forms.Timer pointerTimer=new System.Windows.Forms.Timer {Interval=15};
+    readonly BrightnessQueue brightness=new BrightnessQueue();
     readonly NotifyIcon tray=new NotifyIcon();
     readonly ContextMenuStrip menu=new ContextMenuStrip();
     readonly ToolStripMenuItem status=new ToolStripMenuItem();
     readonly ToolStripMenuItem active=new ToolStripMenuItem("Активно");
     readonly ToolStripMenuItem monitors=new ToolStripMenuItem("Мониторы");
     readonly ToolStripMenuItem delay=new ToolStripMenuItem();
+    readonly ToolStripMenuItem pointerDelay=new ToolStripMenuItem {AutoToolTip=false};
+    readonly ToolStripLabel pointerHint=new ToolStripLabel {
+        AutoToolTip=false,TextAlign=ContentAlignment.MiddleLeft,Padding=new Padding(4,4,4,4)
+    };
     readonly ToolStripMenuItem mode=new ToolStripMenuItem();
     readonly ToolStripMenuItem bars=new ToolStripMenuItem("Скрывать панель задач");
     readonly ToolStripMenuItem login=new ToolStripMenuItem("Запускать при входе в систему");
@@ -52,6 +59,19 @@ internal sealed class Guard : Form {
             delay.DropDownItems.Add(item);
         }
         RefreshDelay();
+        foreach(int ms in Preferences.PointerDelays) {
+            var item=new ToolStripMenuItem(ms+" мс") {Tag=ms};
+            item.Click+=delegate {
+                if(preferences.PointerDelayMs==(int)item.Tag) return;
+                preferences.PointerDelayMs=(int)item.Tag;
+                RefreshPointerDelay();
+                SavePreferences();
+            };
+            pointerDelay.DropDownItems.Add(item);
+        }
+        pointerDelay.DropDownItems.Add(new ToolStripSeparator());
+        pointerDelay.DropDownItems.Add(pointerHint);
+        RefreshPointerDelay();
         foreach(int level in Preferences.Modes) {
             var item=new ToolStripMenuItem(ModeLabel(level)) {Tag=level};
             item.Click+=delegate {
@@ -73,7 +93,8 @@ internal sealed class Guard : Form {
             SavePreferences();
         };
         monitors.Enabled=false;
-        menu.Items.Add(active);menu.Items.Add(monitors);menu.Items.Add(mode);menu.Items.Add(delay);menu.Items.Add(bars);
+        menu.Items.Add(active);menu.Items.Add(monitors);menu.Items.Add(mode);menu.Items.Add(delay);
+        menu.Items.Add(pointerDelay);menu.Items.Add(bars);
         menu.Items.Add(new ToolStripSeparator());
         login.Click+=delegate {UpdateLogin(true);};
         menu.Opening+=delegate {UpdateLogin(false);};
@@ -86,9 +107,19 @@ internal sealed class Guard : Form {
         using(var icon=new Icon(source,SystemInformation.SmallIconSize))
             tray.Icon=(Icon)icon.Clone();
         timer.Interval=200;
+        pointerTimer.Tick+=delegate {
+            Point mouse;
+            if(!GetCursorPos(out mouse)) return;
+            foreach(var mask in masks.Values) {
+                try {mask.TrackPointer(mouse);}
+                catch {mask.Wake("Ожидание экрана");}
+            }
+            brightness.Pump();
+        };
         timer.Tick+=delegate {
             try {Poll();}
             catch {dirty=true;ClearDisplays();SetStatus("Ожидание экранов");}
+            brightness.Pump();
         };
     }
     void SavePreferences() {
@@ -102,7 +133,8 @@ internal sealed class Guard : Form {
         if(masks.TryGetValue(d.Id,out mask)) {masks.Remove(d.Id);mask.Dispose();}
 
         if(active.Checked && preferences.Selected.Contains(d.Id) && EnabledFor(displays.Length,SystemInformation.TerminalServerSession))
-            masks.Add(d.Id,new DisplayGuard(d,preferences,displays.Length));
+            masks.Add(d.Id,new DisplayGuard(d,preferences,displays.Length,brightness.ForDisplay(d.DevicePath)));
+        pointerTimer.Enabled=displays.Length>1 && masks.Count>0;
     }
     void ConfigureBar(DisplayInfo d) {
         OledTaskbar bar;
@@ -121,6 +153,7 @@ internal sealed class Guard : Form {
         if(nativeChanged) {OledTaskbar.ConfigureWindows(false);nativeChanged=false;}
     }
     void ClearDisplays() {
+        pointerTimer.Stop();
         foreach(var item in masks.Values) item.Dispose();
         masks.Clear();
         foreach(var bar in taskbars.Values) bar.Dispose();
@@ -137,11 +170,20 @@ internal sealed class Guard : Form {
         delay.Text="Задержка · "+DelayLabel(preferences.Delay);
         foreach(ToolStripMenuItem item in delay.DropDownItems) item.Checked=(int)item.Tag==preferences.Delay;
     }
+    void RefreshPointerDelay() {
+        pointerDelay.Text="Защита от случ. сраб. · "+preferences.PointerDelayMs+" мс";
+        foreach(ToolStripItem item in pointerDelay.DropDownItems) {
+            var option=item as ToolStripMenuItem;
+            if(option!=null) option.Checked=(int)option.Tag==preferences.PointerDelayMs;
+        }
+    }
     internal static string ModeLabel(int value) {
         return value==0?"Полное затемнение":"Яркость "+value+"%";
     }
     void RefreshMode() {
         mode.Text="Режим защиты · "+ModeLabel(preferences.Brightness);
+        pointerHint.Text="Если курсор уйдёт раньше,\nтаймер не сбросится.\n"+
+            (preferences.Brightness==0?"Экран останется чёрным.":"Яркость вернётся к "+preferences.Brightness+"%.");
         foreach(ToolStripMenuItem item in mode.DropDownItems) item.Checked=(int)item.Tag==preferences.Brightness;
     }
     void AddDisplay(DisplayInfo d) {
@@ -183,7 +225,7 @@ internal sealed class Guard : Form {
             covered|=mask.Protected;
             waiting|=mask.WaitingForPointer;
         }
-        int interval=waiting?40:covered?80:200;
+        int interval=waiting || brightness.Pending?40:covered?80:200;
         if(timer.Interval!=interval) timer.Interval=interval;
         RefreshStatus();
     }
@@ -206,7 +248,7 @@ internal sealed class Guard : Form {
             }
             if(states[d.Id].ToolTipText!=state) states[d.Id].ToolTipText=state;
         }
-        foreach(var mask in masks.Values) if(mask.Protected) covered++;
+        foreach(var mask in masks.Values) if(mask.Dimmed) covered++;
         SetStatus(!active.Checked?"Защита приостановлена":displays.Length==0?"Нет доступных экранов":
             selected==0?"Экраны не выбраны":selected==1?message:"Затемнено экранов "+covered+" из "+selected);
     }
@@ -224,7 +266,8 @@ internal sealed class Guard : Form {
     protected override void Dispose(bool disposing) {
         if(disposing && !stopping) {
             stopping=true;
-            timer.Dispose();updates.Dispose();ClearDisplays();
+            timer.Dispose();updates.Dispose();ClearDisplays();pointerTimer.Dispose();
+            brightness.Drain();
             tray.Visible=false;
             var icon=tray.Icon;tray.Dispose();if(icon!=null) icon.Dispose();menu.Dispose();
         }
@@ -298,6 +341,7 @@ internal sealed class Guard : Form {
             if(Array.IndexOf(args,"--check")>=0) {
                 Console.WriteLine("OLED Guard {0}, active {1}, updates {2}",Release.Current,app.active.Checked,app.preferences.CheckUpdates);
                 Console.WriteLine(ModeLabel(app.preferences.Brightness));
+                Console.WriteLine(app.pointerDelay.Text);
                 foreach(var d in InternalDisplay.List()) {
                     var p=app.preferences;
                     Console.WriteLine("{0} {1}, dim {2}, delay {3}, autoHide {4}",d.Name,d.Bounds,p.Selected.Contains(d.Id),p.Delay,p.HideBar(d.Id));
@@ -311,7 +355,9 @@ internal sealed class Guard : Form {
                     app.timer.Tick+=delegate {if(signal.WaitOne(0)) Application.ExitThread();};
                     app.tray.Visible=true;
                     if(!System.IO.File.Exists(Preferences.FilePath)) app.SavePreferences();
-                    app.timer.Start();app.updates.Start();Application.Run();
+                    app.timer.Start();app.updates.Start();
+                    try {Application.Run();}
+                    finally {app.Dispose();} // Finish queued restores before releasing the instance mutex.
                 }
             }
         }

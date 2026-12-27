@@ -8,12 +8,17 @@ using System.Threading;
 // Distinguish a short crossing from intentional use. Never create a new
 // mask while the cursor is on this panel, even during the grace period.
 internal sealed class PointerVisit {
-    internal const int GraceMs=750;
+    readonly Preferences settings;
+    internal PointerVisit(Preferences settings) {this.settings=settings;}
     long? entered;
     internal bool Pending {get;private set;}
     internal void Leave() {entered=null;Pending=false;}
+    internal bool Expired(long now) {
+        return entered.HasValue && now-entered.Value>=settings.PointerDelayMs;
+    }
     internal void Enter(long now) {
         if(!entered.HasValue) entered=now;
+        Pending=!Expired(now);
     }
     internal bool Ready(Rectangle panel,Point mouse,Rectangle focus,bool pressed,long now,bool overlayFocus=false) {
         if(!panel.Contains(mouse)) Leave();
@@ -23,7 +28,6 @@ internal sealed class PointerVisit {
             return false;
         }
         Enter(now);
-        Pending=now-entered.Value<GraceMs;
         return false;
     }
 }
@@ -43,21 +47,26 @@ internal sealed class DisplayGuard : Form {
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput input);
     readonly Stopwatch settle=new Stopwatch();
     readonly Stopwatch clock=Stopwatch.StartNew();
-    readonly PointerVisit visit=new PointerVisit();
+    readonly PointerVisit visit;
     readonly PanelBrightness brightness;
-    readonly Stopwatch restoreRetry=new Stopwatch();
     internal bool Protected {get{return Visible || brightness.Active;}}
-    string ProtectedStatus {get{return Visible?"Экран затемнён":"Яркость "+brightness.Level+"%";}}
+    internal bool Dimmed {get{return Visible || (brightness.Active && !brightness.Previewing && !brightness.Pending);}}
+    string ProtectedStatus {get{
+        if(Visible) return "Экран затемнён";
+        if(brightness.Previewing) return "Курсор на экране";
+        return brightness.Pending?"Изменение яркости":"Яркость "+brightness.Level+"%";
+    }}
     internal bool WaitingForPointer {get{return visit.Pending;}}
     uint? lastInput;
     int session,generation;
     bool suspended,reopen,confirming;
     bool busy,tracking,stopping,counting;
     internal string Status {get;private set;}
-    internal DisplayGuard(DisplayInfo display,Preferences settings,int count,IBrightnessDevice device=null) {
+    internal DisplayGuard(DisplayInfo display,Preferences settings,int count,PanelBrightness brightness) {
         this.display=display;
-        brightness=new PanelBrightness(device??new WmiBrightness(display.DevicePath));
+        this.brightness=brightness;
         this.settings=settings;
+        visit=new PointerVisit(settings);
         displayCount=count;
         panel=display.Bounds;
         AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None;
@@ -73,6 +82,30 @@ internal sealed class DisplayGuard : Form {
         bool idle=previous==current;
         previous=current;
         return idle;
+    }
+    // In brightness mode there is no window to receive mouse-move events.
+    // Observe short crossings between the more expensive desktop checks.
+    internal void TrackPointer(Point mouse) {
+        if(!panel.Contains(mouse)) {
+            if(brightness.Previewing) ReadyToSample(true);
+            else visit.Leave();
+            return;
+        }
+        if(!counting && !Protected) return;
+        visit.Enter(clock.ElapsedMilliseconds);
+        if((brightness.Active && !brightness.Previewing) || !visit.Pending || Control.MouseButtons!=MouseButtons.None)
+            ReadyToSample(true);
+    }
+    internal bool CheckPointer(Point mouse,Rectangle active,bool pressed,long now,bool overlayFocus=false) {
+        // An exit may be the first event after the deadline.
+        bool expired=brightness.Previewing && visit.Expired(now);
+        bool ready=visit.Ready(panel,mouse,active,pressed,now,overlayFocus);
+        if(expired) return false;
+        if(brightness.Active && (ready || visit.Pending) && brightness.Previewing!=visit.Pending) {
+            brightness.Preview(visit.Pending);
+            Status=ProtectedStatus;
+        }
+        return ready;
     }
     internal bool Available(bool interrupted=false) {
         if(displayCount==1) {
@@ -90,7 +123,7 @@ internal sealed class DisplayGuard : Form {
         // A system overlay can take focus on this panel without the user
         // switching to an application underneath it. Still honor the pointer.
         bool overlayFocus=interrupted && active==panel && OverlayProbe.Covers(focus,panel);
-        return visit.Ready(panel,mouse,active,
+        return CheckPointer(mouse,active,
             panel.Contains(mouse) && Control.MouseButtons!=MouseButtons.None,clock.ElapsedMilliseconds,overlayFocus);
     }
     bool ReadyToSample(bool interrupted=false) {
@@ -104,9 +137,7 @@ internal sealed class DisplayGuard : Form {
     }
     void Uncover() {
         if(Visible) Hide();
-        if(restoreRetry.IsRunning && restoreRetry.ElapsedMilliseconds<2000) return;
-        if(brightness.Restore()) restoreRetry.Reset();
-        else restoreRetry.Restart();
+        brightness.Restore();
     }
     internal void Wake(string reason) {
         generation++;
@@ -123,11 +154,11 @@ internal sealed class DisplayGuard : Form {
                 catch(InvalidOperationException) {}
             });
         }
-        Status=restoreRetry.IsRunning?"Восстановление яркости":reason;
+        Status=reason;
     }
     internal void SuspendCapture() {
         if(!suspended) {
-            visit.Leave();
+            if(!brightness.Previewing) visit.Leave();
             generation++;
             elapsed.Stop();
             suspended=true;
@@ -146,7 +177,9 @@ internal sealed class DisplayGuard : Form {
         return true;
     }
     internal void Tick() {
-        if(restoreRetry.IsRunning) {Wake("Оценка изображения");return;}
+        var error=brightness.TakeError();
+        if(error!=null) {Wake(error);return;}
+        if(brightness.Active && !suspended && !confirming) Status=ProtectedStatus;
         if(HandleOverlay(OverlayProbe.Inspect(panel))) return;
         if(suspended && !settle.IsRunning) settle.Start();
         bool settling=suspended && settle.ElapsedMilliseconds<600;
