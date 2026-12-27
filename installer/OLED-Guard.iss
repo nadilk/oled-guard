@@ -1,6 +1,9 @@
 #define Product "OLED Guard"
 #define Exe "OLED-Guard.exe"
-#define Version GetStringFileInfo("..\dist\OLED-Guard.exe", "ProductVersion")
+#ifndef ReleaseDir
+  #define ReleaseDir "..\..\releases"
+#endif
+#define Version GetStringFileInfo(ReleaseDir + "\" + Exe, "ProductVersion")
 
 [Setup]
 AppId={{CFDB4C37-8B42-4794-BAD3-D3909A5BFE69}
@@ -17,7 +20,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
-OutputDir=..\dist
+OutputDir={#ReleaseDir}
 OutputBaseFilename=OLED-Guard-Setup-{#Version}-x64
 SetupIconFile=..\assets\OLED-Guard.ico
 UninstallDisplayIcon={app}\{#Exe}
@@ -35,7 +38,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Files]
-Source: "..\dist\{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#Product}"; Filename: "{app}\{#Exe}"; WorkingDir: "{app}"

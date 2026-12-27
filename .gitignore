@@ -1,6 +1,6 @@
 /build/
 /previous-*/
-/dist/
+/releases/
 *.exe
 *.pdb
 *.lnk

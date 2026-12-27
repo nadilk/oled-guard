@@ -3,10 +3,15 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     $compiler = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-    foreach ($folder in 'build','dist') {
-        if (!(Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
+    # Keep standalone clones from writing into a shared parent directory.
+    $projectRoot = $PSScriptRoot
+    if ((Split-Path -Leaf $PSScriptRoot) -eq 'source') {
+        $projectRoot = Split-Path -Parent $PSScriptRoot
     }
+    $releaseDir = Join-Path $projectRoot 'releases'
+    New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
     if ($RebuildIcon) {
+        New-Item -ItemType Directory -Path 'build' -Force | Out-Null
         & $compiler /nologo /out:build\Icon.exe tools\Icon.cs
         if ($LASTEXITCODE) { throw 'Icon renderer did not compile' }
         & .\build\Icon.exe
@@ -25,10 +30,10 @@ try {
     } finally {
         if (Test-Path -LiteralPath $testExe) { Remove-Item -LiteralPath $testExe }
     }
-    & $compiler @common /target:winexe /out:dist\OLED-Guard.exe @sources
+    & $compiler @common /target:winexe "/out:$releaseDir\OLED-Guard.exe" @sources
     if ($LASTEXITCODE) { throw 'Build failed' }
     if ($Iscc) {
-        & $Iscc /Q installer\OLED-Guard.iss
+        & $Iscc /Q "/DReleaseDir=$releaseDir" installer\OLED-Guard.iss
         if ($LASTEXITCODE) { throw 'Installer build failed' }
     }
 } finally { Pop-Location }
