@@ -48,13 +48,13 @@ internal sealed class DisplayGuard : Form {
     readonly Stopwatch settle=new Stopwatch();
     readonly Stopwatch clock=Stopwatch.StartNew();
     readonly PointerVisit visit;
-    readonly PanelBrightness brightness;
-    internal bool Protected {get{return Visible || brightness.Active;}}
-    internal bool Dimmed {get{return Visible || (brightness.Active && !brightness.Previewing && !brightness.Pending);}}
+    readonly int shadeOpacity;
+    bool shadePreview;
+    internal bool Protected {get{return Dimmed || shadePreview;}}
+    internal bool Dimmed {get{return IsHandleCreated && IsWindowVisible(Handle);}}
     string ProtectedStatus {get{
-        if(Visible) return "Экран затемнён";
-        if(brightness.Previewing) return "Курсор на экране";
-        return brightness.Pending?"Изменение яркости":"Яркость "+brightness.Level+"%";
+        if(shadePreview) return "Курсор на экране";
+        return shadeOpacity>0?Guard.ModeLabel(shadeOpacity):"Экран затемнён";
     }}
     internal bool WaitingForPointer {get{return visit.Pending;}}
     uint? lastInput;
@@ -62,55 +62,54 @@ internal sealed class DisplayGuard : Form {
     bool suspended,reopen,confirming;
     bool busy,tracking,stopping,counting;
     internal string Status {get;private set;}
-    internal DisplayGuard(DisplayInfo display,Preferences settings,int count,PanelBrightness brightness) {
+    internal DisplayGuard(DisplayInfo display,Preferences settings,int count) {
         this.display=display;
-        this.brightness=brightness;
         this.settings=settings;
+        shadeOpacity=settings.ShadeOpacity;
         visit=new PointerVisit(settings);
         displayCount=count;
         panel=display.Bounds;
         AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None;
         BackColor=Color.Black; ShowInTaskbar=false; StartPosition=FormStartPosition.Manual;
         TopMost=true; Text="OLED Guard"; Size=new Size(100,100);
+        if(shadeOpacity>0) {Enabled=false;Opacity=shadeOpacity/100.0;}
         Status="Оценка изображения";
     }
     protected override bool ShowWithoutActivation {get {return true;}}
     protected override CreateParams CreateParams {
-        get {var p=base.CreateParams; p.ExStyle |= 0x08000080; return p;}
+        get {
+            var p=base.CreateParams;
+            p.ExStyle |= 0x08000080; // NOACTIVATE | TOOLWINDOW
+            if(shadeOpacity>0) p.ExStyle |= 0x00080020; // LAYERED | TRANSPARENT: pass input through
+            return p;
+        }
     }
     internal static bool IdleSinceLastCheck(ref uint? previous,uint current) {
         bool idle=previous==current;
         previous=current;
         return idle;
     }
-    void RecordExit(long now) {
-        if(settings.Brightness>0 && (counting || brightness.Active) && visit.Pending && !visit.Expired(now))
-            brightness.BriefExit();
-    }
-    // In brightness mode there is no window to receive mouse-move events.
     // Observe short crossings between the more expensive desktop checks.
     internal void TrackPointer(Point mouse) {
         if(!panel.Contains(mouse)) {
-            if(brightness.Previewing) ReadyToSample(true);
-            else {
-                if(visit.Pending) RecordExit(clock.ElapsedMilliseconds);
-                visit.Leave();
-            }
+            if(shadePreview) ReadyToSample(true);
+            else visit.Leave();
             return;
         }
         if(!counting && !Protected) return;
         visit.Enter(clock.ElapsedMilliseconds);
-        if((brightness.Active && !brightness.Previewing) || !visit.Pending || Control.MouseButtons!=MouseButtons.None)
+        if((shadeOpacity>0 && Dimmed) || !visit.Pending || Control.MouseButtons!=MouseButtons.None)
             ReadyToSample(true);
     }
     internal bool CheckPointer(Point mouse,Rectangle active,bool pressed,long now,bool overlayFocus=false) {
         // An exit may be the first event after the deadline.
-        bool expired=brightness.Previewing && visit.Expired(now);
-        if(!panel.Contains(mouse)) RecordExit(now);
+        bool expired=shadePreview && visit.Expired(now);
         bool ready=visit.Ready(panel,mouse,active,pressed,now,overlayFocus);
         if(expired) return false;
-        if(brightness.Active && (ready || visit.Pending) && brightness.Previewing!=visit.Pending) {
-            brightness.Preview(visit.Pending);
+        if(shadeOpacity>0 && Protected && (ready || visit.Pending) && shadePreview!=visit.Pending) {
+            shadePreview=visit.Pending;
+            if(shadePreview) HideMask();
+            else if(!Protect()) return false;
             Status=ProtectedStatus;
         }
         return ready;
@@ -127,12 +126,15 @@ internal sealed class DisplayGuard : Form {
             visit.Leave();
             return false;
         }
-        var active=Screen.FromHandle(focus).Bounds;
-        // A system overlay can take focus on this panel without the user
-        // switching to an application underneath it. Still honor the pointer.
-        bool overlayFocus=interrupted && active==panel && OverlayProbe.Covers(focus,panel);
-        return CheckPointer(mouse,active,
-            panel.Contains(mouse) && Control.MouseButtons!=MouseButtons.None,clock.ElapsedMilliseconds,overlayFocus);
+        return CheckForeground(focus,Screen.FromHandle(focus).Bounds,mouse,
+            panel.Contains(mouse) && Control.MouseButtons!=MouseButtons.None,clock.ElapsedMilliseconds,interrupted);
+    }
+    internal bool CheckForeground(IntPtr focus,Rectangle active,Point mouse,bool pressed,long now,bool interrupted=false) {
+        // Never interpret the mask itself as interaction. A real pointer visit
+        // still counts, as does a switch to another window on this monitor.
+        bool overlayFocus=active==panel && ((IsHandleCreated && focus==Handle) ||
+            (interrupted && OverlayProbe.Covers(focus,panel)));
+        return CheckPointer(mouse,active,pressed,now,overlayFocus);
     }
     bool ReadyToSample(bool interrupted=false) {
         if(Available(interrupted)) return true;
@@ -144,8 +146,8 @@ internal sealed class DisplayGuard : Form {
         return false;
     }
     void Uncover() {
-        if(Visible) Hide();
-        brightness.Restore();
+        shadePreview=false;
+        HideMask();
     }
     internal void Wake(string reason) {
         generation++;
@@ -166,7 +168,7 @@ internal sealed class DisplayGuard : Form {
     }
     internal void SuspendCapture() {
         if(!suspended) {
-            if(!brightness.Previewing) visit.Leave();
+            if(!shadePreview) visit.Leave();
             generation++;
             elapsed.Stop();
             suspended=true;
@@ -185,9 +187,7 @@ internal sealed class DisplayGuard : Form {
         return true;
     }
     internal void Tick() {
-        var error=brightness.TakeError();
-        if(error!=null) {Wake(error);return;}
-        if(brightness.Active && !suspended && !confirming) Status=ProtectedStatus;
+        if(Protected && !suspended && !confirming) Status=ProtectedStatus;
         if(HandleOverlay(OverlayProbe.Inspect(panel))) return;
         if(suspended && !settle.IsRunning) settle.Start();
         bool settling=suspended && settle.ElapsedMilliseconds<600;
@@ -261,7 +261,6 @@ internal sealed class DisplayGuard : Form {
             return;
         }
         if(Protected) {
-            if(brightness.Active && !brightness.StillDimmed()) {Wake("Яркость изменена");return;}
             Status=ProtectedStatus;
             return;
         }
@@ -277,22 +276,34 @@ internal sealed class DisplayGuard : Form {
         if(!ReadyToSample()) return;
         Protect();
     }
-    internal void Protect() {
-        if(settings.Brightness>0) {
-            if(!brightness.Dim(settings.Brightness)) {Wake("Яркость недоступна");return;}
-            Status=ProtectedStatus;
-            return;
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr h,string key,IntPtr value);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int command);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
+    const uint NoActivate=0x10,ShowWindowFlag=0x40,NoOwnerZOrder=0x200;
+    static readonly IntPtr TopmostWindow=new IntPtr(-1);
+    void HideMask() {
+        if(Dimmed) ShowWindow(Handle,0); // SW_HIDE
+    }
+    internal bool Protect() {
+        // Tell Explorer before showing the mask that it is not a fullscreen app.
+        if(!SetProp(Handle,"NonRudeHWND",new IntPtr(1))) {Wake("Ожидание экрана");return false;}
+        if(!SetWindowDisplayAffinity(Handle,0x11)) {Wake("Нельзя исключить маску");return false;}
+        // Form.Show can transfer focus from the tray menu on the first show.
+        if(!SetWindowPos(Handle,TopmostWindow,panel.Left,panel.Top,panel.Width,panel.Height,
+                NoActivate|ShowWindowFlag|NoOwnerZOrder) || !Dimmed || Bounds!=panel) {
+            Wake("Проверка размеров");return false;
         }
-        if(!SetWindowDisplayAffinity(Handle,0x11)) {Wake("Нельзя исключить маску");return;}
-        Bounds=panel;
-        Show();
-        Bounds=panel;
-        if(Bounds!=panel) {Wake("Проверка размеров");return;}
-        Status="Экран затемнён";
+        Status=ProtectedStatus;
+        return true;
+    }
+    protected override void WndProc(ref Message m) {
+        if(m.Msg==0x21) {m.Result=new IntPtr(3);return;} // WM_MOUSEACTIVATE -> MA_NOACTIVATE
+        base.WndProc(ref m);
     }
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
-        if(!Visible) return;
+        if(!Dimmed) return;
         if(displayCount==1) {
             if(!Available()) Wake("Экран используется");
         } else if(e.Button!=MouseButtons.None) Wake("Экран используется");
@@ -300,14 +311,13 @@ internal sealed class DisplayGuard : Form {
     }
     protected override void OnMouseLeave(EventArgs e) {
         base.OnMouseLeave(e);
-        if(!panel.Contains(Cursor.Position)) visit.Leave();
+        if(shadeOpacity==0 && !panel.Contains(Cursor.Position)) visit.Leave();
     }
     protected override void OnMouseWheel(MouseEventArgs e) {Wake("Экран используется");}
     protected override void OnMouseDown(MouseEventArgs e) {Wake("Экран используется");}
     protected override void Dispose(bool disposing) {
         if(disposing && !stopping) {
             stopping=true;
-            brightness.Restore();
             if(busy) ThreadPool.QueueUserWorkItem(delegate {lock(motion) motion.Dispose();});
             else motion.Dispose();
         }

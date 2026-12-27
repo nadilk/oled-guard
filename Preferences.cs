@@ -6,7 +6,7 @@ using System.Collections.Generic;
 internal sealed class Preferences {
     internal static readonly int[] Delays={10,30,60,180,300,600};
     internal static readonly int[] PointerDelays={100,200,400,500,1000};
-    internal static readonly int[] Modes={0,5,10,15,20};
+    internal static readonly int[] ShadeLevels={60,70,75,80,85,90,95};
     internal static string FilePath {
         get {return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "OLED-Guard","settings.ini");}
@@ -14,7 +14,7 @@ internal sealed class Preferences {
     internal readonly HashSet<string> Selected=new HashSet<string>{"Internal"};
     internal int Delay=180;
     internal int PointerDelayMs=500;
-    internal int Brightness; // 0 selects the black window, never a hardware level.
+    internal int ShadeOpacity;
     internal bool Paused,CheckUpdates=true,AutoHide=true;
     internal bool HideBar(string id) {return AutoHide && Selected.Contains(id);}
     static bool ValidId(string id) {
@@ -29,7 +29,8 @@ internal sealed class Preferences {
             // 1.1.0 stored settings per display. Keep the old dimming selection.
             var delays=new Dictionary<string,int>();
             var hidden=new HashSet<string>();
-            bool legacy=false;
+            bool legacy=false,hasOpacity=false;
+            int legacyOpacity=0;
             foreach(string line in lines) {
                 string[] fields=line.Split('=');
                 if(fields.Length!=2) continue;
@@ -52,9 +53,17 @@ internal sealed class Preferences {
                     continue;
                 }
                 switch(key) {
+                    case "ShadeOpacity":
+                        int opacity;
+                        if(int.TryParse(value,out opacity) && (opacity==0 || Array.IndexOf(ShadeLevels,opacity)>=0)) {
+                            p.ShadeOpacity=opacity;
+                            hasOpacity=true;
+                        }
+                        break;
                     case "Brightness":
                         int level;
-                        if(int.TryParse(value,out level) && Array.IndexOf(Modes,level)>=0) p.Brightness=level;
+                        if(int.TryParse(value,out level) && (level==5 || level==10 || level==15 || level==20))
+                            legacyOpacity=100-level;
                         break;
                     case "Monitors":
                         p.Selected.Clear();
@@ -77,6 +86,7 @@ internal sealed class Preferences {
                         break;
                 }
             }
+            if(!hasOpacity) p.ShadeOpacity=legacyOpacity;
             if(legacy) {
                 // Prefer the laptop, then the first selected external display.
                 if(p.Selected.Contains("Internal") && delays.ContainsKey("Internal")) p.Delay=delays["Internal"];
@@ -97,7 +107,7 @@ internal sealed class Preferences {
         try {
             string[] lines={"Paused="+Paused,"CheckUpdates="+CheckUpdates,
                 "Monitors="+String.Join(",",Selected),"DelaySeconds="+Delay,"AutoHide="+AutoHide,
-                "Brightness="+Brightness,"PointerDelayMs="+PointerDelayMs};
+                "PointerDelayMs="+PointerDelayMs,"ShadeOpacity="+ShadeOpacity};
             File.WriteAllLines(temp,lines,Encoding.UTF8);
             if(File.Exists(path)) File.Replace(temp,path,null);
             else File.Move(temp,path);

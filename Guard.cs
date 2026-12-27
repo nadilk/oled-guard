@@ -13,7 +13,6 @@ internal sealed class Guard : Form {
     const string ExitSignal=InstanceName+".Exit";
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
     readonly System.Windows.Forms.Timer pointerTimer=new System.Windows.Forms.Timer {Interval=15};
-    readonly BrightnessQueue brightness=new BrightnessQueue();
     readonly NotifyIcon tray=new NotifyIcon();
     readonly ContextMenuStrip menu=new ContextMenuStrip();
     readonly ToolStripMenuItem status=new ToolStripMenuItem();
@@ -72,18 +71,9 @@ internal sealed class Guard : Form {
         pointerDelay.DropDownItems.Add(new ToolStripSeparator());
         pointerDelay.DropDownItems.Add(pointerHint);
         RefreshPointerDelay();
-        foreach(int level in Preferences.Modes) {
-            var item=new ToolStripMenuItem(ModeLabel(level)) {Tag=level};
-            item.Click+=delegate {
-                int value=(int)item.Tag;
-                if(value==preferences.Brightness) return;
-                foreach(var mask in masks.Values) mask.Wake("Оценка изображения");
-                preferences.Brightness=value;
-                RefreshMode();
-                SavePreferences();RefreshStatus();
-            };
-            mode.DropDownItems.Add(item);
-        }
+        AddMode(0);
+        mode.DropDownItems.Add(new ToolStripSeparator());
+        foreach(int opacity in Preferences.ShadeLevels) AddMode(opacity);
         RefreshMode();
         bars.CheckOnClick=true;
         bars.Checked=preferences.AutoHide;
@@ -97,7 +87,7 @@ internal sealed class Guard : Form {
         menu.Items.Add(pointerDelay);menu.Items.Add(bars);
         menu.Items.Add(new ToolStripSeparator());
         login.Click+=delegate {UpdateLogin(true);};
-        menu.Opening+=delegate {UpdateLogin(false);};
+        menu.Opening+=delegate {RefreshStatus();UpdateLogin(false);};
         menu.Items.Add(login);
         updates=new UpdateMenu(this,tray,menu,preferences,SavePreferences);
         menu.Items.Add(new ToolStripSeparator());
@@ -114,12 +104,11 @@ internal sealed class Guard : Form {
                 try {mask.TrackPointer(mouse);}
                 catch {mask.Wake("Ожидание экрана");}
             }
-            brightness.Pump();
+            if(menu.Visible) RefreshStatus();
         };
         timer.Tick+=delegate {
             try {Poll();}
             catch {dirty=true;ClearDisplays();SetStatus("Ожидание экранов");}
-            brightness.Pump();
         };
     }
     void SavePreferences() {
@@ -133,7 +122,7 @@ internal sealed class Guard : Form {
         if(masks.TryGetValue(d.Id,out mask)) {masks.Remove(d.Id);mask.Dispose();}
 
         if(active.Checked && preferences.Selected.Contains(d.Id) && EnabledFor(displays.Length,SystemInformation.TerminalServerSession))
-            masks.Add(d.Id,new DisplayGuard(d,preferences,displays.Length,brightness.ForDisplay(d.DevicePath)));
+            masks.Add(d.Id,new DisplayGuard(d,preferences,displays.Length));
         pointerTimer.Enabled=displays.Length>1 && masks.Count>0;
     }
     void ConfigureBar(DisplayInfo d) {
@@ -178,13 +167,28 @@ internal sealed class Guard : Form {
         }
     }
     internal static string ModeLabel(int value) {
-        return value==0?"Полное затемнение":"Яркость "+value+"%";
+        return value==0?"Полное затемнение":"Чёрный слой "+value+"%";
+    }
+    void AddMode(int value) {
+        var item=new ToolStripMenuItem(ModeLabel(value)) {Tag=value};
+        item.Click+=delegate {
+            if(value==preferences.ShadeOpacity) return;
+            preferences.ShadeOpacity=value;
+            // Recreate the windows with the input style of the selected mode.
+            foreach(var display in displays) ConfigureMask(display);
+            RefreshMode();
+            SavePreferences();RefreshStatus();
+        };
+        mode.DropDownItems.Add(item);
     }
     void RefreshMode() {
-        mode.Text="Режим защиты · "+ModeLabel(preferences.Brightness);
+        mode.Text="Режим защиты · "+ModeLabel(preferences.ShadeOpacity);
         pointerHint.Text="Если курсор уйдёт раньше,\nтаймер не сбросится.\n"+
-            (preferences.Brightness==0?"Экран останется чёрным.":"Яркость вернётся к "+preferences.Brightness+"%.");
-        foreach(ToolStripMenuItem item in mode.DropDownItems) item.Checked=(int)item.Tag==preferences.Brightness;
+            (preferences.ShadeOpacity>0?"Слой появится снова.":"Экран останется чёрным.");
+        foreach(ToolStripItem item in mode.DropDownItems) {
+            var option=item as ToolStripMenuItem;
+            if(option!=null) option.Checked=(int)option.Tag==preferences.ShadeOpacity;
+        }
     }
     void AddDisplay(DisplayInfo d) {
         string name=d.Name.Replace("&","&&")+(d.Primary?" (основной)":"");
@@ -225,7 +229,7 @@ internal sealed class Guard : Form {
             covered|=mask.Protected;
             waiting|=mask.WaitingForPointer;
         }
-        int interval=waiting || brightness.Pending?40:covered?80:200;
+        int interval=waiting?40:covered?80:200;
         if(timer.Interval!=interval) timer.Interval=interval;
         RefreshStatus();
     }
@@ -267,7 +271,6 @@ internal sealed class Guard : Form {
         if(disposing && !stopping) {
             stopping=true;
             timer.Dispose();updates.Dispose();ClearDisplays();pointerTimer.Dispose();
-            brightness.Drain();
             tray.Visible=false;
             var icon=tray.Icon;tray.Dispose();if(icon!=null) icon.Dispose();menu.Dispose();
         }
@@ -340,7 +343,7 @@ internal sealed class Guard : Form {
             var handle=app.Handle;
             if(Array.IndexOf(args,"--check")>=0) {
                 Console.WriteLine("OLED Guard {0}, active {1}, updates {2}",Release.Current,app.active.Checked,app.preferences.CheckUpdates);
-                Console.WriteLine(ModeLabel(app.preferences.Brightness));
+                Console.WriteLine(ModeLabel(app.preferences.ShadeOpacity));
                 Console.WriteLine(app.pointerDelay.Text);
                 foreach(var d in InternalDisplay.List()) {
                     var p=app.preferences;
@@ -357,7 +360,7 @@ internal sealed class Guard : Form {
                     if(!System.IO.File.Exists(Preferences.FilePath)) app.SavePreferences();
                     app.timer.Start();app.updates.Start();
                     try {Application.Run();}
-                    finally {app.Dispose();} // Finish queued restores before releasing the instance mutex.
+                    finally {app.Dispose();}
                 }
             }
         }
