@@ -4,11 +4,41 @@ using System.Drawing.Imaging;
 using System.IO;
 
 class Tests {
+    static bool Invalid(string json) {
+        try {Release.Parse(json,false);return false;}
+        catch(InvalidDataException) {return true;}
+    }
+    static void TestUpdates() {
+        const string hash="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const string name="OLED-Guard-Setup-1.10.0-x64.exe";
+        string json=@"{'tag_name':'v1.10.0','draft':false,'prerelease':false,'assets':[{
+          'name':'"+name+"','browser_download_url':'"+Release.Page+"/download/v1.10.0/"+name+
+          "','size':3,'digest':'sha256:"+hash+"'}]}";
+        json=json.Replace('\'','"');
+        var setup=Release.Parse(json,false);
+        Check("numeric stable version",setup.Version>new Version("1.9.0") && !setup.Portable);
+        Check("portable asset",Release.Parse(json.Replace(name,"OLED-Guard.exe"),true).Portable);
+        Check("reject pre-release",Invalid(json.Replace("false","true")) &&
+            Invalid(json.Replace("1.10.0","1.10.0-beta")));
+        Check("reject draft",Invalid(json.Replace("\"draft\":false","\"draft\":true")));
+        Check("reject unexpected host",Invalid(json.Replace("github.com","github.com.example.org")));
+        Check("reject wrong project",Invalid(json.Replace("nadilk/","other/")));
+        Check("reject wrong asset",Invalid(json.Replace("x64","arm64")));
+        Check("reject missing digest",Invalid(json.Replace(hash,"")));
+        Check("reject invalid size",Invalid(json.Replace("\"size\":3","\"size\":-1")));
+        using(var stream=new MemoryStream(System.Text.Encoding.ASCII.GetBytes("abc"))) {
+            Check("valid payload",Release.Matches(stream,setup.Size,setup.Digest));
+            Check("truncated payload",!Release.Matches(stream,4,hash));
+            stream.Position=0;stream.WriteByte(0);
+            Check("modified payload",!Release.Matches(stream,setup.Size,setup.Digest));
+        }
+    }
     static void Check(string test, bool ok) {
         if(!ok) throw new Exception(test);
         Console.WriteLine("PASS "+test);
     }
     static void Main() {
+        TestUpdates();
         Check("internal laptop connection",InternalDisplay.Embedded(0x80000000) && InternalDisplay.Embedded(11));
         Check("exclude HDMI and external DP",!InternalDisplay.Embedded(5) && !InternalDisplay.Embedded(10));
         var testFolder=Path.Combine(Path.GetTempPath(),"OLED-Guard-"+Guid.NewGuid().ToString("N"));
@@ -23,16 +53,31 @@ class Tests {
         } finally {Directory.Delete(testFolder);}
         string prefs=Path.Combine(Path.GetTempPath(),"OLED-"+Guid.NewGuid().ToString("N")+".ini");
         try {
-            Check("initial delay",Preferences.Read(prefs).Delay==180 && Preferences.Read(prefs,true).Delay==10);
-            new Preferences {Delay=60,Paused=true,AutoHide=false}.Save(prefs);
+            Check("initial delay",Preferences.Read(prefs).For("Internal").Delay==180 && Preferences.Read(prefs,true).For("Internal").Delay==10);
+            File.WriteAllText(prefs,"DelaySeconds=60\nPaused=True\nAutoHide=False\n");
             var saved=Preferences.Read(prefs,true);
-            Check("saved settings override first-run shortcut",saved.Delay==60 && saved.Paused && !saved.AutoHide);
-            saved.Delay=300; saved.Paused=false; saved.AutoHide=true; saved.Save(prefs);
+            var first=InternalDisplay.Key(false,"Monitor#One");
+            var second=InternalDisplay.Key(false,"Monitor#Two");
+            Check("distinct displays",first!=second && first==InternalDisplay.Key(false,"MONITOR#ONE"));
+            Check("laptop stable across paths",InternalDisplay.Key(true,"New")=="Internal");
+            Check("no unknown external",InternalDisplay.Key(false,null)==null);
+            Check("legacy migration",saved.For("Internal").Dim && saved.CheckUpdates);
+            Check("external defaults off",!saved.For(first).Dim && !saved.For(first).AutoHide);
+            saved.For(first).Dim=true;
+            saved.For(first).Delay=10;
+            saved.For(second).AutoHide=true;
+            saved.CheckUpdates=false;
+            Check("saved settings override first-run shortcut",saved.For("Internal").Delay==60 && saved.Paused && !saved.For("Internal").AutoHide);
+            saved.For("Internal").Delay=300; saved.Paused=false; saved.For("Internal").AutoHide=true; saved.Save(prefs);
             saved=Preferences.Read(prefs);
-            Check("atomic replace",saved.Delay==300 && !saved.Paused && saved.AutoHide);
+            Check("external taskbar only",saved.For(second).AutoHide && !saved.For(second).Dim);
+            Check("external dim only",saved.For(first).Dim && !saved.For(first).AutoHide && saved.For(first).Delay==10);
+            Check("update opt-out",!saved.CheckUpdates);
+            Check("no device path saved",!File.ReadAllText(prefs).Contains("Monitor#One"));
+            Check("atomic replace",saved.For("Internal").Delay==300 && !saved.Paused && saved.For("Internal").AutoHide);
             File.WriteAllText(prefs,"DelaySeconds=-30\nPaused=?\nAutoHide=False\n");
             saved=Preferences.Read(prefs);
-            Check("invalid setting isolated",saved.Delay==180 && !saved.Paused && !saved.AutoHide);
+            Check("invalid setting isolated",saved.For("Internal").Delay==180 && !saved.Paused && !saved.For("Internal").AutoHide);
         } finally { if(File.Exists(prefs)) File.Delete(prefs); }
         Check("countdown rounds up",Guard.Countdown(180,78.26)=="До затемнения 01:42");
         Check("wait for final sample",Guard.Countdown(10,12)=="Проверка перед затемнением");
@@ -55,6 +100,11 @@ class Tests {
         Check("focus on OLED",!Guard.MayCover(panel,cursor,panel));
         Check("cursor on OLED",!Guard.MayCover(panel,new Point(-1,1500),other));
         Check("using external",Guard.MayCover(panel,cursor,other));
+        var portrait=new Rectangle(2560,-255,1080,1920);
+        Check("independent screens",Guard.MayCover(portrait,cursor,other) &&
+            !Guard.MayCover(other,cursor,other) && Guard.MayCover(panel,cursor,other));
+        Check("cursor and focus can protect two screens",!Guard.MayCover(portrait,new Point(2600,0),other)
+            && !Guard.MayCover(other,new Point(2600,0),other));
         const PixelFormat fmt=PixelFormat.Format32bppRgb;
         using(var a=new Bitmap(2560,1600,fmt))
         using(var b=new Bitmap(2560,1600,fmt)) {

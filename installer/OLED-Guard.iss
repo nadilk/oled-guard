@@ -41,6 +41,7 @@ Source: "..\dist\{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{userprograms}\{#Product}"; Filename: "{app}\{#Exe}"; WorkingDir: "{app}"
 
 [Run]
+Filename: "{app}\{#Exe}"; Flags: nowait; Check: IsGuardUpdate
 Filename: "{app}\{#Exe}"; Description: "{cm:LaunchProgram,{#Product}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -48,6 +49,11 @@ Filename: "{app}\{#Exe}"; Parameters: "--exit"; Flags: runhidden waituntiltermin
 Filename: "{app}\{#Exe}"; Parameters: "--startup-off"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RemoveLogin"
 
 [Code]
+function IsGuardUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:OLEDUPDATE|0}') = '1');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Path: String;

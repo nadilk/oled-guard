@@ -31,7 +31,27 @@ internal static class InternalDisplay {
     internal static bool Embedded(uint kind) {
         return kind==0x80000000 || kind==11 || kind==13 || kind==6; // internal, eDP, embedded UDI, LVDS
     }
-    internal static Rectangle Find(Screen[] screens) {
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct TargetName {
+        public uint type,size,low,high,id,flags,technology;
+        public ushort manufacturer,product;
+        public uint connector;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=64)] public string name;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string path;
+    }
+    [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref TargetName data);
+
+    internal static string Key(bool embedded,string path) {
+        if(embedded) return "Internal";
+        if(String.IsNullOrWhiteSpace(path)) return null;
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(
+                path.ToUpperInvariant()))).Replace("-","");
+    }
+    internal static DisplayInfo[] List() {
+        var screens=Screen.AllScreens;
+        var empty=new DisplayInfo[0];
+        if(SystemInformation.TerminalServerSession) return empty;
         for(int attempt=0;attempt<3;attempt++) {
             uint np,nm;
             if(GetDisplayConfigBufferSizes(Active,out np,out nm)!=0 || np==0) break;
@@ -39,21 +59,37 @@ internal static class InternalDisplay {
             int error=QueryDisplayConfig(Active,ref np,paths,ref nm,new Mode[nm],IntPtr.Zero);
             if(error==MoreData) continue;
             if(error!=0 || np!=screens.Length) break;
-            string panel=null;
+            var list=new System.Collections.Generic.List<DisplayInfo>();
             for(int i=0;i<np;i++) {
-                if(!Embedded(paths[i].technology)) continue;
-                if(panel!=null) return Rectangle.Empty;
                 var src=paths[i].source;
+                var dst=paths[i].target;
                 var data=new SourceName {type=1,size=(uint)Marshal.SizeOf(typeof(SourceName)),
                     low=src.low,high=src.high,id=src.id};
-                if(DisplayConfigGetDeviceInfo(ref data)!=0) return Rectangle.Empty;
-                panel=data.name;
+                var target=new TargetName {type=2,size=(uint)Marshal.SizeOf(typeof(TargetName)),
+                    low=dst.low,high=dst.high,id=dst.id};
+                if(DisplayConfigGetDeviceInfo(ref data)!=0 || DisplayConfigGetDeviceInfo(ref target)!=0)
+                    return empty;
+                bool builtin=Embedded(paths[i].technology);
+                string key=Key(builtin,target.path);
+                var screen=Array.Find(screens,s=>String.Equals(s.DeviceName,data.name,StringComparison.OrdinalIgnoreCase));
+                if(key==null || screen==null || list.Exists(d=>d.Id==key || d.Bounds==screen.Bounds)) return empty;
+                string label=builtin?"Встроенный":String.IsNullOrWhiteSpace(target.name)?"Монитор":target.name.Trim();
+                string number=screen.DeviceName.Replace(@"\\.\DISPLAY","");
+                list.Add(new DisplayInfo {Id=key,Bounds=screen.Bounds,Name=number+" · "+label,
+                    Primary=screen.Primary,Embedded=builtin});
             }
-            foreach(var screen in screens)
-                if(String.Equals(screen.DeviceName,panel,StringComparison.OrdinalIgnoreCase))
-                    return screen.Bounds;
-            break;
+            list.Sort((a,b)=>a.Embedded!=b.Embedded?(a.Embedded?-1:1):String.CompareOrdinal(a.Name,b.Name));
+            return list.ToArray();
         }
-        return Rectangle.Empty;
+        return empty;
+    }
+}
+
+internal sealed class DisplayInfo {
+    public string Id,Name;
+    public Rectangle Bounds;
+    public bool Primary,Embedded;
+    public bool Same(DisplayInfo other) {
+        return Id==other.Id && Bounds==other.Bounds && Name==other.Name && Primary==other.Primary;
     }
 }

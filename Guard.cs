@@ -4,55 +4,204 @@ using System.Diagnostics;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Collections.Generic;
 
-internal sealed class Guard : Form
-{
+internal sealed class Guard : Form {
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
-    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
     const string InstanceName=@"Local\nadilk.OLED-Guard";
     const string ExitSignal=InstanceName+".Exit";
-
-    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-    readonly Stopwatch elapsed = new Stopwatch();
-    readonly Stopwatch scan = new Stopwatch();
-    readonly NotifyIcon tray = new NotifyIcon();
-    readonly ContextMenuStrip menu = new ContextMenuStrip();
-    readonly ToolStripMenuItem status = new ToolStripMenuItem();
-    readonly ToolStripMenuItem pause = new ToolStripMenuItem("Приостановить");
-    readonly OledTaskbar taskbar = new OledTaskbar();
-    readonly ToolStripMenuItem autoHide = new ToolStripMenuItem("Скрывать панель на OLED");
-    readonly ToolStripMenuItem login = new ToolStripMenuItem("Запускать при входе в систему");
-    readonly ToolStripMenuItem delayMenu = new ToolStripMenuItem("Задержка");
-    Rectangle panel;
-    readonly Motion motion = new Motion();
-    readonly Stopwatch lastSample = new Stopwatch();
-    readonly Stopwatch idle = new Stopwatch();
+    readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
+    readonly NotifyIcon tray=new NotifyIcon();
+    readonly ContextMenuStrip menu=new ContextMenuStrip();
+    readonly ToolStripMenuItem status=new ToolStripMenuItem();
+    readonly ToolStripMenuItem active=new ToolStripMenuItem("Активно");
+    readonly ToolStripMenuItem dim=new ToolStripMenuItem("Затемнение");
+    readonly ToolStripMenuItem bars=new ToolStripMenuItem("Скрывать панель задач");
+    readonly ToolStripMenuItem login=new ToolStripMenuItem("Запускать при входе в систему");
+    readonly Dictionary<string,DisplayGuard> masks=new Dictionary<string,DisplayGuard>();
+    readonly Dictionary<string,OledTaskbar> taskbars=new Dictionary<string,OledTaskbar>();
+    readonly Dictionary<string,ToolStripMenuItem> states=new Dictionary<string,ToolStripMenuItem>();
+    readonly Stopwatch scan=new Stopwatch();
     readonly Preferences preferences;
-    int session;
-    bool busy, tracking, stopping, counting, resetCapture;
-    int seconds;
-
-    protected override bool ShowWithoutActivation {get {return true;}}
-    protected override CreateParams CreateParams {
-        get {var p=base.CreateParams; p.ExStyle |= 0x08000080; return p;} // NOACTIVATE | TOOLWINDOW
+    DisplayInfo[] displays=new DisplayInfo[0];
+    UpdateMenu updates;
+    bool stopping,dirty=true,nativeChanged;
+    Guard(bool quick) {
+        preferences=Preferences.Read(Preferences.FilePath,quick);
+        ShowInTaskbar=false;
+        status.Enabled=false;menu.Items.Add(status);menu.Items.Add(new ToolStripSeparator());
+        active.Checked=!preferences.Paused;
+        active.CheckOnClick=true;
+        active.Click+=delegate {
+            preferences.Paused=!active.Checked;
+            foreach(var d in displays) ConfigureMask(d);
+            SavePreferences();RefreshStatus();
+        };
+        menu.Items.Add(active);menu.Items.Add(dim);menu.Items.Add(bars);
+        menu.Items.Add(new ToolStripSeparator());
+        login.Click+=delegate {UpdateLogin(true);};
+        menu.Opening+=delegate {UpdateLogin(false);};
+        menu.Items.Add(login);
+        updates=new UpdateMenu(this,tray,menu,preferences,SavePreferences);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Выход",null,delegate {Application.ExitThread();});
+        tray.ContextMenuStrip=menu;
+        using(var source=typeof(Guard).Assembly.GetManifestResourceStream("OLED-Guard.ico"))
+        using(var icon=new Icon(source,SystemInformation.SmallIconSize))
+            tray.Icon=(Icon)icon.Clone();
+        timer.Interval=200;
+        timer.Tick+=delegate {
+            try {Poll();}
+            catch {dirty=true;ClearDisplays();SetStatus("Ожидание экранов");}
+        };
     }
-    internal static bool EnabledFor(int monitorCount,bool remote,bool includeSingle=false) {
-        return monitorCount>=(includeSingle?1:2) && !remote;
+    void SavePreferences() {
+        try {preferences.Save(Preferences.FilePath);}
+        catch(Exception e) {
+            tray.ShowBalloonTip(4500,"OLED Guard","Не удалось сохранить настройки. "+e.Message,ToolTipIcon.Warning);
+        }
     }
-    internal static Rectangle FindPanel(bool includeSingle=false) {
-        var screens=Screen.AllScreens;
-        if(!EnabledFor(screens.Length,SystemInformation.TerminalServerSession,includeSingle)) return Rectangle.Empty;
-        return InternalDisplay.Find(screens);
+    void ConfigureMask(DisplayInfo d) {
+        DisplayGuard mask;
+        if(masks.TryGetValue(d.Id,out mask)) {masks.Remove(d.Id);mask.Dispose();}
+        var profile=preferences.For(d.Id);
+        if(active.Checked && profile.Dim && displays.Length>=2)
+            masks.Add(d.Id,new DisplayGuard(d,profile,displays.Length));
+    }
+    void ConfigureBar(DisplayInfo d) {
+        OledTaskbar bar;
+        if(taskbars.TryGetValue(d.Id,out bar)) {taskbars.Remove(d.Id);bar.Dispose();}
+        bool enabled=preferences.For(d.Id).AutoHide;
+        if(OledTaskbar.NativeHide(displays.Length,d.Bounds)) {
+            if(enabled && !OledTaskbar.ConfigureWindows(true)) nativeChanged=true;
+            if(!enabled && nativeChanged) RestoreNative();
+        } else if(enabled) {
+            bar=new OledTaskbar(d.Bounds,displays.Length);
+            taskbars.Add(d.Id,bar);
+            bar.Enable(true);
+        }
+    }
+    void RestoreNative() {
+        if(nativeChanged) {OledTaskbar.ConfigureWindows(false);nativeChanged=false;}
+    }
+    void ClearDisplays() {
+        foreach(var item in masks.Values) item.Dispose();
+        masks.Clear();
+        foreach(var bar in taskbars.Values) bar.Dispose();
+        taskbars.Clear();
+        RestoreNative();
+        displays=new DisplayInfo[0];
+    }
+    static void ClearItems(ToolStripMenuItem menu) {
+        while(menu.DropDownItems.Count>0) {
+            var item=menu.DropDownItems[0];menu.DropDownItems.RemoveAt(0);item.Dispose();
+        }
+    }
+    void AddDisplay(DisplayInfo d) {
+        var p=preferences.For(d.Id);
+        string name=d.Name.Replace("&","&&")+(d.Primary?" (основной)":"");
+        var hide=new ToolStripMenuItem(name) {CheckOnClick=true,Checked=p.AutoHide};
+        hide.Click+=delegate {p.AutoHide=hide.Checked;ConfigureBar(d);SavePreferences();};
+        bars.DropDownItems.Add(hide);
+        var screen=new ToolStripMenuItem(name);
+        dim.DropDownItems.Add(screen);
+        var info=new ToolStripMenuItem {Enabled=false};
+        states.Add(d.Id,info);
+        screen.DropDownItems.Add(info);
+        var enable=new ToolStripMenuItem("Затемнять экран") {CheckOnClick=true,Checked=p.Dim};
+        screen.DropDownItems.Add(enable);
+        screen.DropDownItems.Add(new ToolStripSeparator());
+        Action refresh=delegate {
+            screen.Checked=p.Dim;
+            screen.Text=name+(p.Dim?" · "+DelayLabel(p.Delay):"");
+            for(int i=3;i<screen.DropDownItems.Count;i++) {
+                var item=(ToolStripMenuItem)screen.DropDownItems[i];
+                item.Checked=p.Delay==(int)item.Tag;
+                item.Enabled=p.Dim;
+            }
+        };
+        enable.Click+=delegate {
+            p.Dim=enable.Checked;refresh();ConfigureMask(d);SavePreferences();RefreshStatus();
+        };
+        foreach(int value in Preferences.Delays) {
+            var item=new ToolStripMenuItem(DelayLabel(value)) {Tag=value};
+            item.Click+=delegate {
+                p.Delay=(int)item.Tag;refresh();ConfigureMask(d);SavePreferences();RefreshStatus();
+            };
+            screen.DropDownItems.Add(item);
+        }
+        refresh();
+        ConfigureMask(d);ConfigureBar(d);
+    }
+    void Detect() {
+        var next=InternalDisplay.List();
+        scan.Restart();
+        if(!dirty && next.Length==displays.Length && Array.TrueForAll(next,d=>Array.Exists(displays,d.Same))) return;
+        if(menu.Visible) menu.Close();
+        ClearDisplays();
+        states.Clear();ClearItems(dim);ClearItems(bars);
+        displays=next;
+        bars.Enabled=dim.Enabled=next.Length!=0;
+        foreach(var d in displays) AddDisplay(d);
+        dirty=false;
+    }
+    void Poll() {
+        if(dirty || !scan.IsRunning || scan.ElapsedMilliseconds>=(displays.Length==0?2000:10000)) Detect();
+        bool covered=false;
+        foreach(var mask in masks.Values) {
+            try {mask.Tick();}
+            catch {mask.Wake("Ожидание экрана");}
+            covered|=mask.Visible;
+        }
+        int interval=covered?80:200;
+        if(timer.Interval!=interval) timer.Interval=interval;
+        RefreshStatus();
+    }
+    void SetStatus(string text) {
+        if(status.Text==text) return;
+        status.Text=text;
+        tray.Text="OLED Guard · "+text;
+    }
+    void RefreshStatus() {
+        int selected=0,covered=0,delay=0;
+        string message=null;
+        foreach(var d in displays) {
+            var p=preferences.For(d.Id);
+            DisplayGuard mask;
+            if(p.Dim) {selected++;delay=p.Delay;}
+            string state=!p.Dim?"Затемнение отключено":!active.Checked?"Защита приостановлена":
+                masks.TryGetValue(d.Id,out mask)?mask.Status:"Нужен второй экран";
+            if(p.Dim) message=state;
+            if(states[d.Id].Text!=state) states[d.Id].Text=state;
+        }
+        foreach(var mask in masks.Values) if(mask.Visible) covered++;
+        string label=selected==1?"Затемнение · "+DelayLabel(delay):"Затемнение";
+        if(dim.Text!=label) dim.Text=label;
+        SetStatus(!active.Checked?"Защита приостановлена":displays.Length==0?"Нет доступных экранов":
+            selected==0?"Экраны не выбраны":selected==1?message:"Затемнено экранов "+covered+" из "+selected);
+    }
+    protected override void WndProc(ref Message m) {
+        if((m.Msg==0x007e || m.Msg==0x0218) && !stopping && IsHandleCreated) {
+            dirty=true;
+            foreach(var mask in masks.Values) mask.Wake("Изменение экранов");
+            foreach(var bar in taskbars.Values) bar.Reset();
+        }
+        base.WndProc(ref m);
+    }
+    protected override void Dispose(bool disposing) {
+        if(disposing && !stopping) {
+            stopping=true;
+            timer.Dispose();updates.Dispose();ClearDisplays();
+            tray.Visible=false;
+            var icon=tray.Icon;tray.Dispose();if(icon!=null) icon.Dispose();menu.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+    internal static bool EnabledFor(int monitorCount,bool remote) {
+        return monitorCount>=2 && !remote;
     }
     internal static bool MayCover(Rectangle oled, Point mouse, Rectangle active) {
         return !oled.IsEmpty && !active.IsEmpty && !oled.Contains(mouse) && oled!=active;
-    }
-    bool Available() {
-        Point mouse; var focus=GetForegroundWindow();
-        return !pause.Checked && focus!=IntPtr.Zero && GetCursorPos(out mouse)
-            && MayCover(panel,mouse,Screen.FromHandle(focus).Bounds);
     }
     internal static string Countdown(int seconds,double elapsedSeconds) {
         int remain=Math.Max(0,(int)Math.Ceiling(seconds-elapsedSeconds));
@@ -61,129 +210,6 @@ internal sealed class Guard : Form
     }
     internal static string DelayLabel(int value) {
         return value<60 ? value+" с" : value/60+" мин";
-    }
-    void SetStatus(string s) {
-        if(status.Text==s) return;
-        status.Text=s; tray.Text="OLED Guard · "+s;
-    }
-    void Wake(string reason) {
-        if(tracking) { session++; tracking=false; idle.Restart(); }
-        counting=false;
-        elapsed.Reset(); lastSample.Reset();
-        if(Visible) Hide();
-        timer.Interval=200;
-        // Avoid creating a new graphics device for every short cursor visit.
-        if(!busy && idle.IsRunning && (pause.Checked || panel.IsEmpty || idle.ElapsedMilliseconds>=10000)) {
-            idle.Reset();
-            busy=true;
-            ThreadPool.QueueUserWorkItem(delegate {
-                try { motion.Dispose(); }
-                finally {
-                    try { BeginInvoke((Action)delegate { busy=false; }); }
-                    catch(InvalidOperationException) {}
-                }
-            });
-        }
-        SetStatus(reason);
-    }
-    void UpdateGuard() {
-        if(pause.Checked) {Wake("Защита приостановлена");return;}
-        if(!scan.IsRunning || scan.ElapsedMilliseconds>10000) {
-            var next=FindPanel();
-            if(panel!=next) Wake("Изменение экранов");
-            panel=next; scan.Restart();
-        }
-        if(panel.IsEmpty) {Wake("Нет отдельного OLED");return;}
-        if(!Available()) {Wake("OLED используется");return;}
-        if(counting && !Visible) SetStatus(Countdown(seconds,elapsed.Elapsed.TotalSeconds));
-        if(busy) {
-            if(lastSample.ElapsedMilliseconds>5000) Wake("Захват недоступен");
-            return;
-        }
-        bool due=counting && !Visible && elapsed.Elapsed.TotalSeconds>=seconds;
-        if(lastSample.IsRunning && lastSample.ElapsedMilliseconds<(due?250:1950)) return;
-        var bounds=panel;
-        var mask=Handle;
-        bool renew=resetCapture;
-        resetCapture=false;
-        int token=session;
-        tracking=busy=true;
-        idle.Reset();
-        if(!elapsed.IsRunning) SetStatus("Оценка изображения");
-        lastSample.Restart();
-        ThreadPool.QueueUserWorkItem(delegate {
-            Motion.Result? result=null;
-            var priority=Thread.CurrentThread.Priority;
-            try {
-                Thread.CurrentThread.Priority=ThreadPriority.BelowNormal;
-                if(renew) motion.ResetDisplay();
-                result=motion.Sample(bounds,token,mask);
-            }
-            catch(Exception) { /* fail open on secure desktops and graphics resets */ }
-            finally {Thread.CurrentThread.Priority=priority;}
-            try {
-                BeginInvoke((Action)delegate {
-                    busy=false;
-                    if(stopping) return;
-                    try {
-                        if(token!=session || !Available()) {Wake(pause.Checked?"Защита приостановлена":"Ожидание экрана");return;}
-                        if(!result.HasValue) {Wake("Захват недоступен");lastSample.Restart();return;}
-                        ApplySample(result.Value);
-                    } catch { Wake("Ожидание экрана");scan.Reset(); }
-                });
-            } catch(InvalidOperationException) { /* process is exiting */ }
-        });
-    }
-    void ApplySample(Motion.Result result) {
-        if(result!=Motion.Result.Still || !elapsed.IsRunning) {
-            if(Visible) Hide();
-            timer.Interval=200;
-            elapsed.Restart();
-            counting=result!=Motion.Result.Moving;
-            SetStatus(counting ? Countdown(seconds,0) : "Есть движение");
-            return;
-        }
-        if(Visible) return;
-        counting=true;
-        if(elapsed.Elapsed.TotalSeconds<seconds) {SetStatus(Countdown(seconds,elapsed.Elapsed.TotalSeconds));return;}
-        if(FindPanel()!=panel || !Available()) {scan.Reset();Wake("Проверка экрана");return;}
-        // The worker must sample the desktop underneath this window, not our black pixels.
-        if(!SetWindowDisplayAffinity(Handle,0x11)) {Wake("Нельзя исключить маску");return;}
-        Bounds=panel;
-        Show();
-        Bounds=panel;
-        if(Bounds!=panel) {Wake("Проверка размеров");return;}
-        timer.Interval=80;
-        SetStatus("OLED закрыт");
-    }
-    protected override void OnMouseMove(MouseEventArgs e) {
-        base.OnMouseMove(e);
-        if(Visible && panel.Contains(Cursor.Position)) Wake("OLED используется");
-    }
-    protected override void OnMouseDown(MouseEventArgs e) {Wake("OLED используется");}
-    protected override void WndProc(ref Message m) {
-        if(m.Msg==0x007e || m.Msg==0x0218) { // display or power change
-            resetCapture=true;
-            taskbar.Reset();
-            scan.Reset();
-            if(IsHandleCreated) Wake("Изменение экранов");
-        }
-        base.WndProc(ref m);
-    }
-    void SetDelay(int value) {
-        seconds=value;
-        delayMenu.Text="Задержка "+DelayLabel(value);
-        foreach(ToolStripMenuItem item in delayMenu.DropDownItems) item.Checked=(int)item.Tag==seconds;
-        Wake(pause.Checked?"Защита приостановлена":"Оценка изображения");
-    }
-    void SavePreferences() {
-        preferences.Delay=seconds;
-        preferences.AutoHide=autoHide.Checked;
-        preferences.Paused=pause.Checked;
-        try { preferences.Save(Preferences.FilePath); }
-        catch(Exception e) {
-            tray.ShowBalloonTip(4500,"OLED Guard","Не удалось сохранить настройки. "+e.Message,ToolTipIcon.Warning);
-        }
     }
     void UpdateLogin(bool toggle) {
         try {
@@ -197,48 +223,6 @@ internal sealed class Guard : Form
         } catch(Exception e) {
             if(toggle) tray.ShowBalloonTip(5000,"OLED Guard",e.Message,ToolTipIcon.Warning);
         }
-    }
-    Guard(bool quick) {
-        preferences=Preferences.Read(Preferences.FilePath,quick);
-        AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None;
-        BackColor=Color.Black; ShowInTaskbar=false; StartPosition=FormStartPosition.Manual;
-        TopMost=true; Text="OLED Guard"; Size=new Size(100,100);
-        status.Enabled=false; menu.Items.Add(status); menu.Items.Add(new ToolStripSeparator());
-        foreach(int t in Preferences.Delays) {
-            var item=new ToolStripMenuItem(DelayLabel(t));
-            item.Tag=t;
-            item.Click+=delegate {SetDelay((int)item.Tag);SavePreferences();};
-            delayMenu.DropDownItems.Add(item);
-        }
-        pause.Checked=preferences.Paused;
-        if(pause.Checked) pause.Text="Возобновить";
-        menu.Items.Add(delayMenu);SetDelay(preferences.Delay);
-        pause.CheckOnClick=true;pause.CheckedChanged+=delegate {
-            pause.Text=pause.Checked?"Возобновить":"Приостановить";
-            Wake(pause.Checked?"Защита приостановлена":"Защита включена");
-            SavePreferences();
-        };
-        menu.Items.Add(pause);
-        autoHide.CheckOnClick=true;autoHide.Checked=preferences.AutoHide;
-        autoHide.CheckedChanged+=delegate {taskbar.Enable(autoHide.Checked);SavePreferences();};
-        menu.Items.Add(autoHide);
-        login.Click+=delegate {UpdateLogin(true);};
-        menu.Opening+=delegate {UpdateLogin(false);};
-        menu.Items.Add(login);menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Выход",null,delegate {Application.ExitThread();});
-        tray.ContextMenuStrip=menu;
-        using(var source=typeof(Guard).Assembly.GetManifestResourceStream("OLED-Guard.ico"))
-        using(var icon=new Icon(source,SystemInformation.SmallIconSize))
-            tray.Icon=(Icon)icon.Clone();
-        timer.Tick+=delegate {try {UpdateGuard();} catch {Wake("Ожидание экрана");scan.Reset();}};
-    }
-    protected override void Dispose(bool disposing) {
-        if(disposing) {
-            stopping=true;taskbar.Dispose();timer.Stop();timer.Dispose();tray.Visible=false;
-            if(!busy) motion.Dispose();
-            var icon=tray.Icon;tray.Dispose();if(icon!=null) icon.Dispose();menu.Dispose();
-        }
-        base.Dispose(disposing);
     }
     static void RequestExit() {
         EventWaitHandle signal;
@@ -259,25 +243,41 @@ internal sealed class Guard : Form
             catch(Exception) {Environment.ExitCode=1;}
             return;
         }
+        int pid;
+        if(args.Length==2 && args[0]=="--restart" && int.TryParse(args[1],out pid)) {
+            try {using(var previous=Process.GetProcessById(pid)) previous.WaitForExit(8000);}
+            catch(ArgumentException) {}
+        }
         if(!SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+
+        if(Array.IndexOf(args,"--check")>=0 || Array.IndexOf(args,"--check-updates")>=0)
+            Console.SetOut(new System.IO.StreamWriter(Console.OpenStandardOutput(),
+                new System.Text.UTF8Encoding(false)) {AutoFlush=true});
+        if(Array.IndexOf(args,"--check-updates")>=0) {
+            try {Console.WriteLine(Release.Latest().Version);}
+            catch(Exception e) {Console.WriteLine(e.Message);Environment.ExitCode=1;}
+            return;
+        }
         using(var app=new Guard(Array.IndexOf(args,"--quick")>=0)) {
             var handle=app.Handle;
             if(Array.IndexOf(args,"--check")>=0) {
-                app.panel=FindPanel();
-                Console.WriteLine("Panel {0}, eligible {1}, delay {2}, paused {3}, autoHide {4}",
-                    app.panel,app.Available(),app.seconds,app.pause.Checked,app.autoHide.Checked);
+                Console.WriteLine("OLED Guard {0}, active {1}, updates {2}",Release.Current,app.active.Checked,app.preferences.CheckUpdates);
+                foreach(var d in InternalDisplay.List()) {
+                    var p=app.preferences.For(d.Id);
+                    Console.WriteLine("{0} {1}, dim {2}, delay {3}, autoHide {4}",d.Name,d.Bounds,p.Dim,p.Delay,p.AutoHide);
+                }
                 return;
             }
             bool first;
             using(var mutex=new Mutex(true,InstanceName,out first)) {
                 if(!first) return;
                 using(var signal=new EventWaitHandle(false,EventResetMode.AutoReset,ExitSignal)) {
-                    app.timer.Tick+=delegate { if(signal.WaitOne(0)) Application.ExitThread(); };
+                    app.timer.Tick+=delegate {if(signal.WaitOne(0)) Application.ExitThread();};
                     app.tray.Visible=true;
                     if(!System.IO.File.Exists(Preferences.FilePath)) app.SavePreferences();
-                    app.timer.Start();app.taskbar.Enable(app.autoHide.Checked);Application.Run();
+                    app.timer.Start();app.updates.Start();Application.Run();
                 }
             }
         }

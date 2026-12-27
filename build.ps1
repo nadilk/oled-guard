@@ -13,9 +13,9 @@ try {
         if ($LASTEXITCODE) { throw 'Icon rendering failed' }
     }
     $common = '/nologo','/unsafe','/optimize+','/platform:x64','/codepage:65001',
-              '/win32icon:assets\OLED-Guard.ico','/resource:assets\OLED-Guard.ico,OLED-Guard.ico'
-    $sources = 'Guard.cs','Motion.cs','DesktopCapture.cs','Preferences.cs','OledTaskbar.cs',
-               'Startup.cs','InternalDisplay.cs','Version.cs'
+              '/r:System.Web.Extensions.dll','/win32icon:assets\OLED-Guard.ico','/resource:assets\OLED-Guard.ico,OLED-Guard.ico'
+    $sources = 'Guard.cs','DisplayGuard.cs','Updates.cs','Motion.cs','DesktopCapture.cs','Preferences.cs','OledTaskbar.cs',
+               'Startup.cs','InternalDisplay.cs','Version.cs','UpdateMenu.cs'
     $testExe = Join-Path $env:TEMP ("OLED-Tests-" + [Guid]::NewGuid().ToString('N') + ".exe")
     try {
         & $compiler @common /main:Tests "/out:$testExe" @sources Tests.cs

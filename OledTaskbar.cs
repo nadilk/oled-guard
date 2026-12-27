@@ -6,7 +6,7 @@ using System.Text;
 using System.Windows.Forms;
 
 // The shell has a single auto-hide bit. In extended mode leave it off and
-// manage just the Explorer bar that belongs to the built-in panel.
+// manage each selected Explorer bar independently.
 internal sealed class OledTaskbar : IDisposable {
     [StructLayout(LayoutKind.Sequential)]
     struct Rect {
@@ -34,15 +34,17 @@ internal sealed class OledTaskbar : IDisposable {
     const int Hide=0, ShowNoActivate=8;
     const uint SetWorkArea=0x002f;
     readonly Stopwatch scan = new Stopwatch();
-    readonly Stopwatch identity = new Stopwatch();
-    Rectangle knownPanel;
     readonly Stopwatch grace = new Stopwatch();
     readonly Timer timer=new Timer();
     IntPtr bar;
     Rectangle panel,strip;
     Rect savedWork,expanded;
-    bool hasWork,shown,managedInternal;
-    public OledTaskbar() {
+    bool hasWork,shown;
+    readonly Rectangle target;
+    readonly int displayCount;
+    public OledTaskbar(Rectangle bounds,int count) {
+        target=bounds;
+        displayCount=count;
         timer.Interval=70;
         timer.Tick+=delegate {
             try {
@@ -73,7 +75,7 @@ internal sealed class OledTaskbar : IDisposable {
     internal static bool NativeHide(int count, Rectangle oled) {
         return count==1 && !oled.IsEmpty;
     }
-    static bool ConfigureWindows(bool hide) {
+    internal static bool ConfigureWindows(bool hide) {
         var data=new AppBar();
         data.size=Marshal.SizeOf(data);
         data.h=FindWindowEx(IntPtr.Zero,IntPtr.Zero,"Shell_TrayWnd",null);
@@ -98,23 +100,14 @@ internal sealed class OledTaskbar : IDisposable {
     }
     public void Reset() {
         Restore();
-        identity.Reset();
         scan.Reset();
     }
     void Scan() {
         scan.Restart();
         int count=GetSystemMetrics(80); // SM_CMONITORS
-        if(SystemInformation.TerminalServerSession || count!=Screen.AllScreens.Length) {Restore();return;}
-        if(!identity.IsRunning || identity.ElapsedMilliseconds>=10000 || knownPanel.IsEmpty) {
-            knownPanel=Guard.FindPanel(true);
-            identity.Restart();
-        }
-        Rectangle next=knownPanel;
-        if(next!=panel || count<2) Restore();
-        if(!next.IsEmpty) managedInternal=true;
-        if(!managedInternal) return;
-        if(!ConfigureWindows(NativeHide(count,next))) {Restore();return;}
-        if(next.IsEmpty || count<2) return;
+        if(SystemInformation.TerminalServerSession || count!=displayCount || count<2 ||
+            !ConfigureWindows(false)) {Restore();return;}
+        Rectangle next=target;
         foreach(string cls in new[]{"Shell_SecondaryTrayWnd","Shell_TrayWnd"}) {
             IntPtr h=IntPtr.Zero;
             while((h=FindWindowEx(IntPtr.Zero,h,cls,null))!=IntPtr.Zero) {
