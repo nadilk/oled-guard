@@ -16,12 +16,19 @@ internal static class OverlayProbe {
     [StructLayout(LayoutKind.Sequential)] struct Rect {public int left,top,right,bottom;}
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out Rect rect);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window,int attr,out int value,int size);
-    const uint Topmost=8,Caption=0x00c00000,Popup=0x80000000,Layered=0x80000,Tool=0x80,NoActivate=0x08000000;
+    const uint Topmost=8,Caption=0x00c00000,Popup=0x80000000,Layered=0x80000,Tool=0x80,NoActivate=0x08000000,Transparent=0x20;
     static readonly uint OwnPid=GetCurrentProcessId();
 
     internal static bool DesktopUnavailable() {
         Point mouse;
         return GetForegroundWindow()==IntPtr.Zero || !GetCursorPos(out mouse);
+    }
+    internal enum State { Clear, Interrupted, Activity }
+    // Count a large click-through cursor layer as active use even when
+    // the application drawing it does not own keyboard focus.
+    internal static State Classify(uint ex) {
+        const uint flags=Layered|Transparent|NoActivate|Tool;
+        return (ex&flags)==flags ? State.Activity : State.Interrupted;
     }
     internal static bool LooksLikeOverlay(Rectangle panel,Rectangle bounds,uint style,uint ex) {
         if(panel.IsEmpty) return false;
@@ -33,6 +40,9 @@ internal static class OverlayProbe {
         return (spans && (ex&Topmost)!=0) || (ex&(Layered|Tool|NoActivate))!=0 ||
             ((ex&Topmost)!=0 && (style&Popup)!=0);
     }
+    internal static bool Covers(IntPtr h,Rectangle panel) {
+        return Covers(h,panel,Style(h,-20));
+    }
     static bool Covers(IntPtr h,Rectangle panel,uint ex) {
         uint pid;Rect r;int cloaked;
         if(!IsWindowVisible(h) || IsIconic(h) || !GetWindowRect(h,out r)) return false;
@@ -41,18 +51,18 @@ internal static class OverlayProbe {
                 Style(h,-16),ex)) return false;
         return DwmGetWindowAttribute(h,14,out cloaked,4)!=0 || cloaked==0;
     }
-    internal static bool Interrupted(Rectangle panel) {
+    internal static State Inspect(Rectangle panel) {
         var focus=GetForegroundWindow();
         Point mouse;
-        if(focus==IntPtr.Zero || !GetCursorPos(out mouse)) return true;
-        if(Covers(focus,panel,Style(focus,-20))) return true;
-        bool overlay=false;
+        if(focus==IntPtr.Zero || !GetCursorPos(out mouse)) return State.Interrupted;
+        uint style=Style(focus,-20);
+        State overlay=Covers(focus,panel,style)?Classify(style):State.Clear;
         // Only visit the always-on-top group, not the entire desktop at every tick.
         EnumWindows(delegate(IntPtr h,IntPtr unused) {
             uint ex=Style(h,-20);
             if((ex&Topmost)==0) return false;
-            if(h!=focus && Covers(h,panel,ex)) overlay=true;
-            return !overlay;
+            if(h!=focus && Covers(h,panel,ex)) overlay=Classify(ex);
+            return overlay!=State.Activity;
         },IntPtr.Zero);
         return overlay;
     }

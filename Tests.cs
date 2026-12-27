@@ -37,8 +37,95 @@ class Tests {
         if(!ok) throw new Exception(test);
         Console.WriteLine("PASS "+test);
     }
+    static void TestCoveredDisplay() {
+        // Exercise real WinForms visibility changes without covering a monitor.
+        var desktop=System.Windows.Forms.SystemInformation.VirtualScreen;
+        var outside=new Rectangle(desktop.Left-512,desktop.Top-512,32,32);
+        var display=new DisplayInfo {Bounds=outside};
+        using(var mask=new DisplayGuard(display,new Preferences {Delay=180},2)) {
+            mask.ApplySample(Motion.Result.First);
+            mask.Bounds=outside;
+            mask.Show();
+            int hides=0;
+            mask.VisibleChanged+=delegate {if(!mask.Visible) hides++;};
+            mask.ApplySample(Motion.Result.Moving);
+            Check("do not uncover on first change",mask.Visible);
+            mask.ApplySample(Motion.Result.Still);
+            Check("reverted flash never uncovers",hides==0 && mask.Visible && mask.Status=="Экран затемнён");
+            mask.ApplySample(Motion.Result.First);
+            mask.ApplySample(Motion.Result.Still);
+            Check("transient window over empty desktop",hides==0 && mask.Visible);
+            mask.ApplySample(Motion.Result.Moving);
+            mask.ApplySample(Motion.Result.Moving);
+            Check("confirmed movement uncovers",hides==1 && !mask.Visible);
+            mask.ApplySample(Motion.Result.Still);
+            mask.Show();
+            mask.ApplySample(Motion.Result.First);
+            mask.ApplySample(Motion.Result.First);
+            Check("persistent new window uncovers",hides==2 && !mask.Visible);
+            mask.Show();
+            mask.ApplySample(Motion.Result.Moving);
+            mask.SuspendCapture();
+            mask.SuspendCapture();
+            Check("interruption preserves mask",hides==2 && mask.Visible);
+            mask.Wake("Экран используется");
+            Check("explicit wake during interruption",hides==3 && !mask.Visible);
+        }
+    }
+    sealed class FakeBrightness : IBrightnessDevice {
+        internal int Value=50,Writes;
+        internal bool Fail;
+        public int Read() {return Value;}
+        public void Set(int value) {if(Fail) throw new IOException();Value=value;Writes++;}
+    }
+    static void TestBrightness() {
+        const string path=@"\\?\DISPLAY#Panel#4&A&UID12#{guid}";
+        Check("exact WMI path",WmiBrightness.Matches(path,@"DISPLAY\PANEL\4&A&UID12_0"));
+        Check("other connector excluded",!WmiBrightness.Matches(path,@"DISPLAY\PANEL\4&A&UID123_0"));
+        Check("invalid path excluded",!WmiBrightness.Matches(null,"") && !WmiBrightness.Matches("x","x"));
+        var settings=new Preferences {Delay=60,Brightness=15};
+        var device=new FakeBrightness();
+        using(var mask=new DisplayGuard(new DisplayInfo(),settings,3,device)) {
+            mask.ApplySample(Motion.Result.Still);
+            mask.ApplySample(Motion.Result.Still);
+            Check("no early dim",!mask.Protected && device.Writes==0);
+            mask.Protect();
+            Check("dim without a black window",mask.Protected && !mask.Visible && device.Value==15);
+            mask.ApplySample(Motion.Result.Moving);
+            mask.ApplySample(Motion.Result.Still);
+            mask.SuspendCapture();
+            Check("flash and interruption preserve brightness",device.Writes==1 && device.Value==15);
+            mask.HandleOverlay(OverlayProbe.State.Activity);
+            Check("cursor layer restores brightness",!mask.Protected && device.Value==50 && device.Writes==2);
+            mask.ApplySample(Motion.Result.Still);
+            mask.Protect();
+            mask.ApplySample(Motion.Result.Moving);
+            mask.ApplySample(Motion.Result.Moving);
+            Check("motion restores brightness",device.Value==50 && !mask.Protected);
+            mask.Protect();
+            device.Value=39;
+            mask.Wake("input");
+            Check("manual change wins",device.Value==39 && !mask.Protected);
+            device.Value=8;
+            int writes=device.Writes;
+            mask.Protect();
+            mask.Wake("input");
+            Check("never brighten a dimmer display",device.Value==8 && writes==device.Writes);
+            device.Value=45;
+            device.Fail=true;
+            mask.Protect();
+            Check("no black fallback on WMI failure",!mask.Visible && !mask.Protected && device.Value==45);
+            device.Fail=false;
+            mask.Protect();
+            Check("read current value at each dim",device.Value==15);
+        }
+        Check("dispose restores on exit or pause",device.Value==45);
+    }
+    [STAThread]
     static void Main() {
         TestUpdates();
+        TestCoveredDisplay();
+        TestBrightness();
         Check("internal laptop connection",InternalDisplay.Embedded(0x80000000) && InternalDisplay.Embedded(11));
         Check("exclude HDMI and external DP",!InternalDisplay.Embedded(5) && !InternalDisplay.Embedded(10));
         var testFolder=Path.Combine(Path.GetTempPath(),"OLED-Guard-"+Guid.NewGuid().ToString("N"));
@@ -56,6 +143,13 @@ class Tests {
             Check("initial delay",Preferences.Read(prefs).Delay==180 && Preferences.Read(prefs,true).Delay==10);
             File.WriteAllText(prefs,"DelaySeconds=60\nPaused=True\nAutoHide=False\n");
             var saved=Preferences.Read(prefs,true);
+            Check("old configuration retains black mode",saved.Brightness==0);
+            saved.Brightness=15;
+            saved.Save(prefs);
+            var reload=Preferences.Read(prefs);
+            Check("one minute brightness mode persists",reload.Brightness==15 && reload.Delay==60);
+            File.WriteAllText(prefs,"Brightness=101");
+            Check("reject unknown mode",Preferences.Read(prefs).Brightness==0);
             var first=InternalDisplay.Key(false,"Monitor#One");
             var second=InternalDisplay.Key(false,"Monitor#Two");
             Check("distinct displays",first!=second && first==InternalDisplay.Key(false,"MONITOR#ONE"));
@@ -113,6 +207,12 @@ class Tests {
         Check("virtual desktop overlay",OverlayProbe.LooksLikeOverlay(panel,Rectangle.Union(panel,other),0x80000000,8));
         Check("ordinary editor",!OverlayProbe.LooksLikeOverlay(panel,panel,0x00c00000,8));
         Check("modern clipping tool window",OverlayProbe.LooksLikeOverlay(panel,panel,0x14c00000,0x200188));
+        const uint cursorLayer=0x080800a8;
+        Check("click-through cursor layer counts as activity",OverlayProbe.Classify(cursorLayer)==OverlayProbe.State.Activity);
+        Check("cursor layer spanning all displays covers panel",
+            OverlayProbe.LooksLikeOverlay(panel,Rectangle.Union(panel,other),0x94000000,cursorLayer));
+        Check("interactive layered overlay still suspends",OverlayProbe.LooksLikeOverlay(panel,panel,0x94000000,cursorLayer & ~0x20u));
+        Check("ordinary overlay still pauses",OverlayProbe.Classify(cursorLayer & ~0x08000000u)==OverlayProbe.State.Interrupted);
         Check("unrelated overlay",!OverlayProbe.LooksLikeOverlay(panel,other,0x80000000,8));
         Check("small popup",!OverlayProbe.LooksLikeOverlay(panel,new Rectangle(-700,300,400,300),0x80000000,8));
         using(var motion=new Motion()) {
@@ -156,6 +256,9 @@ class Tests {
         visit.Ready(panel,edge,other,false,4100);
         Check("focus bypasses grace",!visit.Ready(panel,edge,panel,false,4101) && !visit.Pending);
         Check("unknown focus fails open",!visit.Ready(panel,edge,Rectangle.Empty,false,4200) && !visit.Pending);
+        Check("overlay focus alone keeps cover",visit.Ready(panel,cursor,panel,false,4201,true));
+        Check("pointer grace under overlay",!visit.Ready(panel,edge,panel,false,4202,true) && visit.Pending);
+        Check("pointer wakes under overlay",!visit.Ready(panel,edge,panel,false,4952,true) && !visit.Pending);
         Check("other monitor drag ignored",visit.Ready(panel,cursor,other,true,4500) && !visit.Pending);
         var portrait=new Rectangle(2560,-255,1080,1920);
         Check("independent screens",Guard.MayCover(portrait,cursor,other) &&

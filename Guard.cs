@@ -17,6 +17,7 @@ internal sealed class Guard : Form {
     readonly ToolStripMenuItem active=new ToolStripMenuItem("Активно");
     readonly ToolStripMenuItem monitors=new ToolStripMenuItem("Мониторы");
     readonly ToolStripMenuItem delay=new ToolStripMenuItem();
+    readonly ToolStripMenuItem mode=new ToolStripMenuItem();
     readonly ToolStripMenuItem bars=new ToolStripMenuItem("Скрывать панель задач");
     readonly ToolStripMenuItem login=new ToolStripMenuItem("Запускать при входе в систему");
     readonly Dictionary<string,DisplayGuard> masks=new Dictionary<string,DisplayGuard>();
@@ -51,6 +52,19 @@ internal sealed class Guard : Form {
             delay.DropDownItems.Add(item);
         }
         RefreshDelay();
+        foreach(int level in Preferences.Modes) {
+            var item=new ToolStripMenuItem(ModeLabel(level)) {Tag=level};
+            item.Click+=delegate {
+                int value=(int)item.Tag;
+                if(value==preferences.Brightness) return;
+                foreach(var mask in masks.Values) mask.Wake("Оценка изображения");
+                preferences.Brightness=value;
+                RefreshMode();
+                SavePreferences();RefreshStatus();
+            };
+            mode.DropDownItems.Add(item);
+        }
+        RefreshMode();
         bars.CheckOnClick=true;
         bars.Checked=preferences.AutoHide;
         bars.Click+=delegate {
@@ -59,7 +73,7 @@ internal sealed class Guard : Form {
             SavePreferences();
         };
         monitors.Enabled=false;
-        menu.Items.Add(active);menu.Items.Add(monitors);menu.Items.Add(delay);menu.Items.Add(bars);
+        menu.Items.Add(active);menu.Items.Add(monitors);menu.Items.Add(mode);menu.Items.Add(delay);menu.Items.Add(bars);
         menu.Items.Add(new ToolStripSeparator());
         login.Click+=delegate {UpdateLogin(true);};
         menu.Opening+=delegate {UpdateLogin(false);};
@@ -123,6 +137,13 @@ internal sealed class Guard : Form {
         delay.Text="Задержка · "+DelayLabel(preferences.Delay);
         foreach(ToolStripMenuItem item in delay.DropDownItems) item.Checked=(int)item.Tag==preferences.Delay;
     }
+    internal static string ModeLabel(int value) {
+        return value==0?"Полное затемнение":"Яркость "+value+"%";
+    }
+    void RefreshMode() {
+        mode.Text="Режим защиты · "+ModeLabel(preferences.Brightness);
+        foreach(ToolStripMenuItem item in mode.DropDownItems) item.Checked=(int)item.Tag==preferences.Brightness;
+    }
     void AddDisplay(DisplayInfo d) {
         string name=d.Name.Replace("&","&&")+(d.Primary?" (основной)":"");
         var item=new ToolStripMenuItem(name) {CheckOnClick=true,Checked=preferences.Selected.Contains(d.Id)};
@@ -159,7 +180,7 @@ internal sealed class Guard : Form {
         foreach(var mask in masks.Values) {
             try {mask.Tick();}
             catch {mask.Wake("Ожидание экрана");}
-            covered|=mask.Visible;
+            covered|=mask.Protected;
             waiting|=mask.WaitingForPointer;
         }
         int interval=waiting?40:covered?80:200;
@@ -185,7 +206,7 @@ internal sealed class Guard : Form {
             }
             if(states[d.Id].ToolTipText!=state) states[d.Id].ToolTipText=state;
         }
-        foreach(var mask in masks.Values) if(mask.Visible) covered++;
+        foreach(var mask in masks.Values) if(mask.Protected) covered++;
         SetStatus(!active.Checked?"Защита приостановлена":displays.Length==0?"Нет доступных экранов":
             selected==0?"Экраны не выбраны":selected==1?message:"Затемнено экранов "+covered+" из "+selected);
     }
@@ -212,8 +233,8 @@ internal sealed class Guard : Form {
     internal static bool EnabledFor(int monitorCount,bool remote) {
         return monitorCount>0 && !remote;
     }
-    internal static bool MayCover(Rectangle oled, Point mouse, Rectangle active) {
-        return !oled.IsEmpty && !active.IsEmpty && !oled.Contains(mouse) && oled!=active;
+    internal static bool MayCover(Rectangle oled, Point mouse, Rectangle active,bool overlayFocus=false) {
+        return !oled.IsEmpty && !active.IsEmpty && !oled.Contains(mouse) && (oled!=active || overlayFocus);
     }
     internal static string Countdown(int seconds,double elapsedSeconds) {
         int remain=Math.Max(0,(int)Math.Ceiling(seconds-elapsedSeconds));
@@ -276,6 +297,7 @@ internal sealed class Guard : Form {
             var handle=app.Handle;
             if(Array.IndexOf(args,"--check")>=0) {
                 Console.WriteLine("OLED Guard {0}, active {1}, updates {2}",Release.Current,app.active.Checked,app.preferences.CheckUpdates);
+                Console.WriteLine(ModeLabel(app.preferences.Brightness));
                 foreach(var d in InternalDisplay.List()) {
                     var p=app.preferences;
                     Console.WriteLine("{0} {1}, dim {2}, delay {3}, autoHide {4}",d.Name,d.Bounds,p.Selected.Contains(d.Id),p.Delay,p.HideBar(d.Id));

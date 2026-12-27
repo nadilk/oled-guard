@@ -15,10 +15,10 @@ internal sealed class PointerVisit {
     internal void Enter(long now) {
         if(!entered.HasValue) entered=now;
     }
-    internal bool Ready(Rectangle panel,Point mouse,Rectangle focus,bool pressed,long now) {
+    internal bool Ready(Rectangle panel,Point mouse,Rectangle focus,bool pressed,long now,bool overlayFocus=false) {
         if(!panel.Contains(mouse)) Leave();
-        if(Guard.MayCover(panel,mouse,focus)) return true;
-        if(focus.IsEmpty || focus==panel || pressed || panel.IsEmpty) {
+        if(Guard.MayCover(panel,mouse,focus,overlayFocus)) return true;
+        if(focus.IsEmpty || (focus==panel && !overlayFocus) || pressed || panel.IsEmpty) {
             Leave();
             return false;
         }
@@ -44,14 +44,19 @@ internal sealed class DisplayGuard : Form {
     readonly Stopwatch settle=new Stopwatch();
     readonly Stopwatch clock=Stopwatch.StartNew();
     readonly PointerVisit visit=new PointerVisit();
+    readonly PanelBrightness brightness;
+    readonly Stopwatch restoreRetry=new Stopwatch();
+    internal bool Protected {get{return Visible || brightness.Active;}}
+    string ProtectedStatus {get{return Visible?"Экран затемнён":"Яркость "+brightness.Level+"%";}}
     internal bool WaitingForPointer {get{return visit.Pending;}}
     uint? lastInput;
     int session,generation;
     bool suspended,reopen,confirming;
     bool busy,tracking,stopping,counting;
     internal string Status {get;private set;}
-    internal DisplayGuard(DisplayInfo display,Preferences settings,int count) {
+    internal DisplayGuard(DisplayInfo display,Preferences settings,int count,IBrightnessDevice device=null) {
         this.display=display;
+        brightness=new PanelBrightness(device??new WmiBrightness(display.DevicePath));
         this.settings=settings;
         displayCount=count;
         panel=display.Bounds;
@@ -69,7 +74,7 @@ internal sealed class DisplayGuard : Form {
         previous=current;
         return idle;
     }
-    internal bool Available() {
+    internal bool Available(bool interrupted=false) {
         if(displayCount==1) {
             var input=new LastInput {size=8};
             if(!GetLastInputInfo(ref input)) return false;
@@ -81,13 +86,27 @@ internal sealed class DisplayGuard : Form {
             visit.Leave();
             return false;
         }
-        return visit.Ready(panel,mouse,Screen.FromHandle(focus).Bounds,
-            panel.Contains(mouse) && Control.MouseButtons!=MouseButtons.None,clock.ElapsedMilliseconds);
+        var active=Screen.FromHandle(focus).Bounds;
+        // A system overlay can take focus on this panel without the user
+        // switching to an application underneath it. Still honor the pointer.
+        bool overlayFocus=interrupted && active==panel && OverlayProbe.Covers(focus,panel);
+        return visit.Ready(panel,mouse,active,
+            panel.Contains(mouse) && Control.MouseButtons!=MouseButtons.None,clock.ElapsedMilliseconds,overlayFocus);
     }
-    bool ReadyToSample() {
-        if(Available()) return true;
-        if(!visit.Pending) Wake("Экран используется");
+    bool ReadyToSample(bool interrupted=false) {
+        if(Available(interrupted)) return true;
+        if(!visit.Pending) {
+            // Focus can disappear between the overlay check and reading input.
+            if(OverlayProbe.DesktopUnavailable()) SuspendCapture();
+            else Wake("Экран используется");
+        }
         return false;
+    }
+    void Uncover() {
+        if(Visible) Hide();
+        if(restoreRetry.IsRunning && restoreRetry.ElapsedMilliseconds<2000) return;
+        if(brightness.Restore()) restoreRetry.Reset();
+        else restoreRetry.Restart();
     }
     internal void Wake(string reason) {
         generation++;
@@ -95,7 +114,7 @@ internal sealed class DisplayGuard : Form {
         if(tracking) {session++;tracking=false;idle.Restart();}
         counting=false;
         elapsed.Reset();lastSample.Reset();
-        if(Visible) Hide();
+        Uncover();
         if(!busy && idle.IsRunning && idle.ElapsedMilliseconds>=10000) {
             idle.Reset();busy=true;
             ThreadPool.QueueUserWorkItem(delegate {
@@ -104,36 +123,46 @@ internal sealed class DisplayGuard : Form {
                 catch(InvalidOperationException) {}
             });
         }
-        Status=reason;
+        Status=restoreRetry.IsRunning?"Восстановление яркости":reason;
     }
     internal void SuspendCapture() {
-        visit.Leave();
         if(!suspended) {
+            visit.Leave();
             generation++;
             elapsed.Stop();
-            if(Visible) Hide();
             suspended=true;
             confirming=false;
             Status="Ожидание рабочего стола";
         }
         settle.Reset();
     }
-    internal void Tick() {
-        if(OverlayProbe.Interrupted(panel)) {SuspendCapture();return;}
-        if(suspended) {
-            if(!settle.IsRunning) settle.Start();
-            if(settle.ElapsedMilliseconds<600 || busy) return;
-            suspended=false;
-            reopen=true;
-            lastSample.Reset();
+    internal bool HandleOverlay(OverlayProbe.State state) {
+        if(state==OverlayProbe.State.Clear) return false;
+        if(state==OverlayProbe.State.Activity) Wake("Экран используется");
+        else {
+            SuspendCapture();
+            if(Protected && !OverlayProbe.DesktopUnavailable()) ReadyToSample(true);
         }
-        if(!ReadyToSample()) return;
-        if(counting && !Visible && !confirming) Status=Guard.Countdown(settings.Delay,elapsed.Elapsed.TotalSeconds);
+        return true;
+    }
+    internal void Tick() {
+        if(restoreRetry.IsRunning) {Wake("Оценка изображения");return;}
+        if(HandleOverlay(OverlayProbe.Inspect(panel))) return;
+        if(suspended && !settle.IsRunning) settle.Start();
+        bool settling=suspended && settle.ElapsedMilliseconds<600;
+        if(settling && !Protected) return;
+        if(!ReadyToSample() || settling) return;
         if(busy) {
             if(lastSample.ElapsedMilliseconds>5000) Wake("Захват недоступен");
             return;
         }
-        bool due=counting && !Visible && elapsed.Elapsed.TotalSeconds>=settings.Delay;
+        if(suspended) {
+            suspended=false;
+            reopen=true;
+            lastSample.Reset();
+        }
+        if(counting && !Protected && !confirming) Status=Guard.Countdown(settings.Delay,elapsed.Elapsed.TotalSeconds);
+        bool due=counting && !Protected && elapsed.Elapsed.TotalSeconds>=settings.Delay;
         if(lastSample.IsRunning && lastSample.ElapsedMilliseconds<(confirming?1200:due?250:1950)) return;
         var mask=Handle;
         int token=session,epoch=generation;
@@ -161,7 +190,8 @@ internal sealed class DisplayGuard : Form {
                     busy=false;
                     if(stopping || epoch!=generation) return;
                     try {
-                        if(result==Motion.Result.Interrupted || OverlayProbe.Interrupted(panel)) {SuspendCapture();return;}
+                        if(HandleOverlay(OverlayProbe.Inspect(panel))) return;
+                        if(result==Motion.Result.Interrupted) {SuspendCapture();return;}
                         if(!ReadyToSample()) return;
                         if(!result.HasValue) {Wake("Захват недоступен");lastSample.Restart();return;}
                         ApplySample(result.Value);
@@ -170,12 +200,12 @@ internal sealed class DisplayGuard : Form {
             } catch(InvalidOperationException) {}
         });
     }
-    void ApplySample(Motion.Result result) {
-        // Hold the last accepted reference through a short, unclassified flash.
-        if(result==Motion.Result.Moving && counting && !confirming) {
+    internal void ApplySample(Motion.Result result) {
+        // Keep both the reference and the mask until the change persists.
+        // A transient window over an empty desktop also produces a First frame.
+        if(counting && !confirming && (result==Motion.Result.Moving || result==Motion.Result.First)) {
             confirming=true;
             elapsed.Stop();
-            if(Visible) Hide();
             Status="Проверка изменения";
             return;
         }
@@ -183,13 +213,17 @@ internal sealed class DisplayGuard : Form {
         motion.Accept();
         if(counting && result==Motion.Result.Still) elapsed.Start();
         if(result!=Motion.Result.Still || !elapsed.IsRunning) {
-            if(Visible) Hide();
+            Uncover();
             elapsed.Restart();
             counting=result!=Motion.Result.Moving;
             Status=counting ? Guard.Countdown(settings.Delay,0) : "Есть движение";
             return;
         }
-        if(Visible) return;
+        if(Protected) {
+            if(brightness.Active && !brightness.StillDimmed()) {Wake("Яркость изменена");return;}
+            Status=ProtectedStatus;
+            return;
+        }
         counting=true;
         if(elapsed.Elapsed.TotalSeconds<settings.Delay) {
             Status=Guard.Countdown(settings.Delay,elapsed.Elapsed.TotalSeconds);
@@ -200,6 +234,14 @@ internal sealed class DisplayGuard : Form {
             Wake("Проверка экрана");return;
         }
         if(!ReadyToSample()) return;
+        Protect();
+    }
+    internal void Protect() {
+        if(settings.Brightness>0) {
+            if(!brightness.Dim(settings.Brightness)) {Wake("Яркость недоступна");return;}
+            Status=ProtectedStatus;
+            return;
+        }
         if(!SetWindowDisplayAffinity(Handle,0x11)) {Wake("Нельзя исключить маску");return;}
         Bounds=panel;
         Show();
@@ -224,6 +266,7 @@ internal sealed class DisplayGuard : Form {
     protected override void Dispose(bool disposing) {
         if(disposing && !stopping) {
             stopping=true;
+            brightness.Restore();
             if(busy) ThreadPool.QueueUserWorkItem(delegate {lock(motion) motion.Dispose();});
             else motion.Dispose();
         }

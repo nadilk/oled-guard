@@ -5,12 +5,14 @@ using System.Collections.Generic;
 
 internal sealed class Preferences {
     internal static readonly int[] Delays={10,30,60,180,300,600};
+    internal static readonly int[] Modes={0,5,10,15,20};
     internal static string FilePath {
         get {return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "OLED-Guard","settings.ini");}
     }
     internal readonly HashSet<string> Selected=new HashSet<string>{"Internal"};
     internal int Delay=180;
+    internal int Brightness; // 0 selects the black window, never a hardware level.
     internal bool Paused,CheckUpdates=true,AutoHide=true;
     internal bool HideBar(string id) {return AutoHide && Selected.Contains(id);}
     static bool ValidId(string id) {
@@ -48,6 +50,10 @@ internal sealed class Preferences {
                     continue;
                 }
                 switch(key) {
+                    case "Brightness":
+                        int level;
+                        if(int.TryParse(value,out level) && Array.IndexOf(Modes,level)>=0) p.Brightness=level;
+                        break;
                     case "Monitors":
                         p.Selected.Clear();
                         foreach(var id in value.Split(',')) if(ValidId(id)) p.Selected.Add(id);
@@ -85,7 +91,8 @@ internal sealed class Preferences {
         string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
             string[] lines={"Paused="+Paused,"CheckUpdates="+CheckUpdates,
-                "Monitors="+String.Join(",",Selected),"DelaySeconds="+Delay,"AutoHide="+AutoHide};
+                "Monitors="+String.Join(",",Selected),"DelaySeconds="+Delay,"AutoHide="+AutoHide,
+                "Brightness="+Brightness};
             File.WriteAllLines(temp,lines,Encoding.UTF8);
             if(File.Exists(path)) File.Replace(temp,path,null);
             else File.Move(temp,path);
