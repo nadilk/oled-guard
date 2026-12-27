@@ -15,7 +15,8 @@ internal sealed class Guard : Form {
     readonly ContextMenuStrip menu=new ContextMenuStrip();
     readonly ToolStripMenuItem status=new ToolStripMenuItem();
     readonly ToolStripMenuItem active=new ToolStripMenuItem("Активно");
-    readonly ToolStripMenuItem dim=new ToolStripMenuItem("Затемнение");
+    readonly ToolStripMenuItem monitors=new ToolStripMenuItem("Мониторы");
+    readonly ToolStripMenuItem delay=new ToolStripMenuItem();
     readonly ToolStripMenuItem bars=new ToolStripMenuItem("Скрывать панель задач");
     readonly ToolStripMenuItem login=new ToolStripMenuItem("Запускать при входе в систему");
     readonly Dictionary<string,DisplayGuard> masks=new Dictionary<string,DisplayGuard>();
@@ -37,7 +38,28 @@ internal sealed class Guard : Form {
             foreach(var d in displays) ConfigureMask(d);
             SavePreferences();RefreshStatus();
         };
-        menu.Items.Add(active);menu.Items.Add(dim);menu.Items.Add(bars);
+        foreach(int value in Preferences.Delays) {
+            var item=new ToolStripMenuItem(DelayLabel(value)) {Tag=value};
+            item.Click+=delegate {
+                int seconds=(int)item.Tag;
+                if(seconds==preferences.Delay) return;
+                preferences.Delay=seconds;
+                RefreshDelay();
+                foreach(var mask in masks.Values) mask.Wake("Оценка изображения");
+                SavePreferences();RefreshStatus();
+            };
+            delay.DropDownItems.Add(item);
+        }
+        RefreshDelay();
+        bars.CheckOnClick=true;
+        bars.Checked=preferences.AutoHide;
+        bars.Click+=delegate {
+            preferences.AutoHide=bars.Checked;
+            foreach(var d in displays) ConfigureBar(d);
+            SavePreferences();
+        };
+        monitors.Enabled=false;
+        menu.Items.Add(active);menu.Items.Add(monitors);menu.Items.Add(delay);menu.Items.Add(bars);
         menu.Items.Add(new ToolStripSeparator());
         login.Click+=delegate {UpdateLogin(true);};
         menu.Opening+=delegate {UpdateLogin(false);};
@@ -64,14 +86,14 @@ internal sealed class Guard : Form {
     void ConfigureMask(DisplayInfo d) {
         DisplayGuard mask;
         if(masks.TryGetValue(d.Id,out mask)) {masks.Remove(d.Id);mask.Dispose();}
-        var profile=preferences.For(d.Id);
-        if(active.Checked && profile.Dim && displays.Length>=2)
-            masks.Add(d.Id,new DisplayGuard(d,profile,displays.Length));
+
+        if(active.Checked && preferences.Selected.Contains(d.Id) && EnabledFor(displays.Length,SystemInformation.TerminalServerSession))
+            masks.Add(d.Id,new DisplayGuard(d,preferences,displays.Length));
     }
     void ConfigureBar(DisplayInfo d) {
         OledTaskbar bar;
         if(taskbars.TryGetValue(d.Id,out bar)) {taskbars.Remove(d.Id);bar.Dispose();}
-        bool enabled=preferences.For(d.Id).AutoHide;
+        bool enabled=preferences.HideBar(d.Id);
         if(OledTaskbar.NativeHide(displays.Length,d.Bounds)) {
             if(enabled && !OledTaskbar.ConfigureWindows(true)) nativeChanged=true;
             if(!enabled && nativeChanged) RestoreNative();
@@ -97,55 +119,41 @@ internal sealed class Guard : Form {
             var item=menu.DropDownItems[0];menu.DropDownItems.RemoveAt(0);item.Dispose();
         }
     }
+    void RefreshDelay() {
+        delay.Text="Задержка · "+DelayLabel(preferences.Delay);
+        foreach(ToolStripMenuItem item in delay.DropDownItems) item.Checked=(int)item.Tag==preferences.Delay;
+    }
     void AddDisplay(DisplayInfo d) {
-        var p=preferences.For(d.Id);
         string name=d.Name.Replace("&","&&")+(d.Primary?" (основной)":"");
-        var hide=new ToolStripMenuItem(name) {CheckOnClick=true,Checked=p.AutoHide};
-        hide.Click+=delegate {p.AutoHide=hide.Checked;ConfigureBar(d);SavePreferences();};
-        bars.DropDownItems.Add(hide);
-        var screen=new ToolStripMenuItem(name);
-        dim.DropDownItems.Add(screen);
-        var info=new ToolStripMenuItem {Enabled=false};
-        states.Add(d.Id,info);
-        screen.DropDownItems.Add(info);
-        var enable=new ToolStripMenuItem("Затемнять экран") {CheckOnClick=true,Checked=p.Dim};
-        screen.DropDownItems.Add(enable);
-        screen.DropDownItems.Add(new ToolStripSeparator());
-        Action refresh=delegate {
-            screen.Checked=p.Dim;
-            screen.Text=name+(p.Dim?" · "+DelayLabel(p.Delay):"");
-            for(int i=3;i<screen.DropDownItems.Count;i++) {
-                var item=(ToolStripMenuItem)screen.DropDownItems[i];
-                item.Checked=p.Delay==(int)item.Tag;
-                item.Enabled=p.Dim;
-            }
+        var item=new ToolStripMenuItem(name) {CheckOnClick=true,Checked=preferences.Selected.Contains(d.Id)};
+        item.Click+=delegate {
+            if(item.Checked) preferences.Selected.Add(d.Id); else preferences.Selected.Remove(d.Id);
+            ConfigureMask(d);ConfigureBar(d);
+            SavePreferences();RefreshStatus();
         };
-        enable.Click+=delegate {
-            p.Dim=enable.Checked;refresh();ConfigureMask(d);SavePreferences();RefreshStatus();
-        };
-        foreach(int value in Preferences.Delays) {
-            var item=new ToolStripMenuItem(DelayLabel(value)) {Tag=value};
-            item.Click+=delegate {
-                p.Delay=(int)item.Tag;refresh();ConfigureMask(d);SavePreferences();RefreshStatus();
-            };
-            screen.DropDownItems.Add(item);
-        }
-        refresh();
+        monitors.DropDownItems.Add(item);
+        states.Add(d.Id,item);
         ConfigureMask(d);ConfigureBar(d);
     }
     void Detect() {
         var next=InternalDisplay.List();
+        if(next.Length==0 && displays.Length!=0 && OverlayProbe.DesktopUnavailable()) return;
         scan.Restart();
-        if(!dirty && next.Length==displays.Length && Array.TrueForAll(next,d=>Array.Exists(displays,d.Same))) return;
+        if(next.Length==displays.Length && Array.TrueForAll(next,d=>Array.Exists(displays,d.Same))) {dirty=false;return;}
         if(menu.Visible) menu.Close();
         ClearDisplays();
-        states.Clear();ClearItems(dim);ClearItems(bars);
+        states.Clear();ClearItems(monitors);
         displays=next;
-        bars.Enabled=dim.Enabled=next.Length!=0;
+        monitors.Enabled=next.Length!=0;
         foreach(var d in displays) AddDisplay(d);
         dirty=false;
     }
     void Poll() {
+        if(OverlayProbe.DesktopUnavailable()) {
+            foreach(var mask in masks.Values) mask.SuspendCapture();
+            RefreshStatus();
+            return;
+        }
         if(dirty || !scan.IsRunning || scan.ElapsedMilliseconds>=(displays.Length==0?2000:10000)) Detect();
         bool covered=false;
         foreach(var mask in masks.Values) {
@@ -163,27 +171,30 @@ internal sealed class Guard : Form {
         tray.Text="OLED Guard · "+text;
     }
     void RefreshStatus() {
-        int selected=0,covered=0,delay=0;
+        int selected=0,covered=0;
         string message=null;
         foreach(var d in displays) {
-            var p=preferences.For(d.Id);
             DisplayGuard mask;
-            if(p.Dim) {selected++;delay=p.Delay;}
-            string state=!p.Dim?"Затемнение отключено":!active.Checked?"Защита приостановлена":
-                masks.TryGetValue(d.Id,out mask)?mask.Status:"Нужен второй экран";
-            if(p.Dim) message=state;
-            if(states[d.Id].Text!=state) states[d.Id].Text=state;
+            string state="";
+            if(preferences.Selected.Contains(d.Id)) {
+                selected++;
+                state=!active.Checked?"Защита приостановлена":
+                    masks.TryGetValue(d.Id,out mask)?mask.Status:"Ожидание экрана";
+                message=state;
+            }
+            if(states[d.Id].ToolTipText!=state) states[d.Id].ToolTipText=state;
         }
         foreach(var mask in masks.Values) if(mask.Visible) covered++;
-        string label=selected==1?"Затемнение · "+DelayLabel(delay):"Затемнение";
-        if(dim.Text!=label) dim.Text=label;
         SetStatus(!active.Checked?"Защита приостановлена":displays.Length==0?"Нет доступных экранов":
             selected==0?"Экраны не выбраны":selected==1?message:"Затемнено экранов "+covered+" из "+selected);
     }
     protected override void WndProc(ref Message m) {
         if((m.Msg==0x007e || m.Msg==0x0218) && !stopping && IsHandleCreated) {
             dirty=true;
-            foreach(var mask in masks.Values) mask.Wake("Изменение экранов");
+            foreach(var mask in masks.Values) {
+                if(m.Msg==0x007e) mask.SuspendCapture();
+                else mask.Wake("Изменение питания");
+            }
             foreach(var bar in taskbars.Values) bar.Reset();
         }
         base.WndProc(ref m);
@@ -198,7 +209,7 @@ internal sealed class Guard : Form {
         base.Dispose(disposing);
     }
     internal static bool EnabledFor(int monitorCount,bool remote) {
-        return monitorCount>=2 && !remote;
+        return monitorCount>0 && !remote;
     }
     internal static bool MayCover(Rectangle oled, Point mouse, Rectangle active) {
         return !oled.IsEmpty && !active.IsEmpty && !oled.Contains(mouse) && oled!=active;
@@ -265,8 +276,8 @@ internal sealed class Guard : Form {
             if(Array.IndexOf(args,"--check")>=0) {
                 Console.WriteLine("OLED Guard {0}, active {1}, updates {2}",Release.Current,app.active.Checked,app.preferences.CheckUpdates);
                 foreach(var d in InternalDisplay.List()) {
-                    var p=app.preferences.For(d.Id);
-                    Console.WriteLine("{0} {1}, dim {2}, delay {3}, autoHide {4}",d.Name,d.Bounds,p.Dim,p.Delay,p.AutoHide);
+                    var p=app.preferences;
+                    Console.WriteLine("{0} {1}, dim {2}, delay {3}, autoHide {4}",d.Name,d.Bounds,p.Selected.Contains(d.Id),p.Delay,p.HideBar(d.Id));
                 }
                 return;
             }

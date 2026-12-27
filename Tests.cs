@@ -53,7 +53,7 @@ class Tests {
         } finally {Directory.Delete(testFolder);}
         string prefs=Path.Combine(Path.GetTempPath(),"OLED-"+Guid.NewGuid().ToString("N")+".ini");
         try {
-            Check("initial delay",Preferences.Read(prefs).For("Internal").Delay==180 && Preferences.Read(prefs,true).For("Internal").Delay==10);
+            Check("initial delay",Preferences.Read(prefs).Delay==180 && Preferences.Read(prefs,true).Delay==10);
             File.WriteAllText(prefs,"DelaySeconds=60\nPaused=True\nAutoHide=False\n");
             var saved=Preferences.Read(prefs,true);
             var first=InternalDisplay.Key(false,"Monitor#One");
@@ -61,23 +61,32 @@ class Tests {
             Check("distinct displays",first!=second && first==InternalDisplay.Key(false,"MONITOR#ONE"));
             Check("laptop stable across paths",InternalDisplay.Key(true,"New")=="Internal");
             Check("no unknown external",InternalDisplay.Key(false,null)==null);
-            Check("legacy migration",saved.For("Internal").Dim && saved.CheckUpdates);
-            Check("external defaults off",!saved.For(first).Dim && !saved.For(first).AutoHide);
-            saved.For(first).Dim=true;
-            saved.For(first).Delay=10;
-            saved.For(second).AutoHide=true;
+            Check("legacy migration",saved.Selected.SetEquals(new[]{"Internal"}) && saved.CheckUpdates);
+            Check("external defaults off",!saved.Selected.Contains(first) && !saved.HideBar(first));
+            saved.Selected.Add(first);
             saved.CheckUpdates=false;
-            Check("saved settings override first-run shortcut",saved.For("Internal").Delay==60 && saved.Paused && !saved.For("Internal").AutoHide);
-            saved.For("Internal").Delay=300; saved.Paused=false; saved.For("Internal").AutoHide=true; saved.Save(prefs);
+            Check("saved settings override first-run shortcut",saved.Delay==60 && saved.Paused && !saved.AutoHide);
+            saved.Delay=300; saved.Paused=false; saved.AutoHide=true; saved.Save(prefs);
             saved=Preferences.Read(prefs);
-            Check("external taskbar only",saved.For(second).AutoHide && !saved.For(second).Dim);
-            Check("external dim only",saved.For(first).Dim && !saved.For(first).AutoHide && saved.For(first).Delay==10);
+            Check("hide only on selected monitors",saved.HideBar(first) && saved.HideBar("Internal") && !saved.HideBar(second));
             Check("update opt-out",!saved.CheckUpdates);
             Check("no device path saved",!File.ReadAllText(prefs).Contains("Monitor#One"));
-            Check("atomic replace",saved.For("Internal").Delay==300 && !saved.Paused && saved.For("Internal").AutoHide);
+            Check("atomic replace",saved.Delay==300 && !saved.Paused && saved.AutoHide);
+            saved.AutoHide=false;
+            Check("single checkbox",!saved.HideBar(first) && !saved.HideBar("Internal") && saved.Selected.Count==2);
+            saved.Selected.Clear();saved.Save(prefs);
+            Check("empty selection survives",Preferences.Read(prefs).Selected.Count==0);
+            File.WriteAllText(prefs,"Internal.DelaySeconds=60\nInternal.AutoHide=True\nInternal.Dim=True\n"+
+                first+".Dim=True\n"+first+".DelaySeconds=300\n"+first+".AutoHide=False\n"+second+".AutoHide=True\n");
+            saved=Preferences.Read(prefs);
+            Check("1.1: preserve dim selection",saved.Selected.SetEquals(new[]{"Internal",first}));
+            Check("1.1: mixed taskbar opt-in",!saved.AutoHide && saved.Delay==60);
+            File.WriteAllText(prefs,"Internal.Dim=False\n"+first+".Dim=True\n"+first+".DelaySeconds=30\n"+first+".AutoHide=True\n");
+            saved=Preferences.Read(prefs);
+            Check("1.1: external only",saved.Selected.SetEquals(new[]{first}) && saved.Delay==30 && saved.HideBar(first));
             File.WriteAllText(prefs,"DelaySeconds=-30\nPaused=?\nAutoHide=False\n");
             saved=Preferences.Read(prefs);
-            Check("invalid setting isolated",saved.For("Internal").Delay==180 && !saved.Paused && !saved.For("Internal").AutoHide);
+            Check("invalid setting isolated",saved.Delay==180 && !saved.Paused && !saved.AutoHide);
         } finally { if(File.Exists(prefs)) File.Delete(prefs); }
         Check("countdown rounds up",Guard.Countdown(180,78.26)=="До затемнения 01:42");
         Check("wait for final sample",Guard.Countdown(10,12)=="Проверка перед затемнением");
@@ -92,7 +101,35 @@ class Tests {
         Check("ignore outside OLED",!OledTaskbar.OnEdge(panel,new Point(0,1518)));
         Check("ignore normal OLED content",!OledTaskbar.OnEdge(panel,new Point(-20,1513)));
         Check("ignore external edge",!OledTaskbar.OnEdge(panel,new Point(1250,1439)));
-        Check("only notebook",!Guard.EnabledFor(1,false));
+        Check("one local display",Guard.EnabledFor(1,false) && !Guard.EnabledFor(0,false));
+        Check("single remote display excluded",!Guard.EnabledFor(1,true));
+        uint? input=null;
+        Check("single initial input",!DisplayGuard.IdleSinceLastCheck(ref input,1234));
+        Check("single idle with cursor on screen",DisplayGuard.IdleSinceLastCheck(ref input,1234));
+        Check("single input wakes",!DisplayGuard.IdleSinceLastCheck(ref input,1250));
+        Check("single tick wrap wakes",!DisplayGuard.IdleSinceLastCheck(ref input,0));
+        Check("borderless topmost overlay",OverlayProbe.LooksLikeOverlay(panel,panel,0x80000000,8));
+        Check("layered overlay",OverlayProbe.LooksLikeOverlay(panel,panel,0,0x80000));
+        Check("virtual desktop overlay",OverlayProbe.LooksLikeOverlay(panel,Rectangle.Union(panel,other),0x80000000,8));
+        Check("ordinary editor",!OverlayProbe.LooksLikeOverlay(panel,panel,0x00c00000,8));
+        Check("modern clipping tool window",OverlayProbe.LooksLikeOverlay(panel,panel,0x14c00000,0x200188));
+        Check("unrelated overlay",!OverlayProbe.LooksLikeOverlay(panel,other,0x80000000,8));
+        Check("small popup",!OverlayProbe.LooksLikeOverlay(panel,new Rectangle(-700,300,400,300),0x80000000,8));
+        using(var motion=new Motion()) {
+            Check("new reference",motion.Stage(1,2,false)==Motion.Result.First);
+            motion.Accept();
+            Check("candidate flash",motion.Stage(1,2,true)==Motion.Result.Moving);
+            Check("pending survives no DXGI frame",motion.NoFrame(1)==Motion.Result.Moving);
+            motion.Reopen();
+            Check("same picture after overlay",motion.Stage(1,2,false)==Motion.Result.Still);
+            motion.Accept();
+            motion.Reopen();
+            Check("actual change under overlay",motion.Stage(1,2,true)==Motion.Result.Moving);
+            motion.Accept();
+            Check("steady after accepted frame",motion.NoFrame(1)==Motion.Result.Still);
+            Check("format change",motion.Stage(1,1,false)==Motion.Result.First);
+            Check("new focus session",motion.Stage(2,2,false)==Motion.Result.First);
+        }
         Check("external connected",Guard.EnabledFor(2,false) && Guard.EnabledFor(3,false));
         Check("no remote session",!Guard.EnabledFor(2,true));
         Check("no panel",!Guard.MayCover(Rectangle.Empty,cursor,other));

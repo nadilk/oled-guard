@@ -3,66 +3,79 @@ using System.IO;
 using System.Text;
 using System.Collections.Generic;
 
-internal sealed class DisplaySettings {
-    internal int Delay=180;
-    internal bool Dim,AutoHide;
-}
-
 internal sealed class Preferences {
     internal static readonly int[] Delays={10,30,60,180,300,600};
     internal static string FilePath {
         get {return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "OLED-Guard","settings.ini");}
     }
-    readonly Dictionary<string,DisplaySettings> profiles=new Dictionary<string,DisplaySettings>();
-    internal bool Paused,CheckUpdates=true;
-    internal DisplaySettings For(string id) {
-        DisplaySettings value;
-        if(!profiles.TryGetValue(id,out value)) {
-            bool laptop=id=="Internal";
-            profiles.Add(id,value=new DisplaySettings {Dim=laptop,AutoHide=laptop});
-        }
-        return value;
+    internal readonly HashSet<string> Selected=new HashSet<string>{"Internal"};
+    internal int Delay=180;
+    internal bool Paused,CheckUpdates=true,AutoHide=true;
+    internal bool HideBar(string id) {return AutoHide && Selected.Contains(id);}
+    static bool ValidId(string id) {
+        return id=="Internal" || System.Text.RegularExpressions.Regex.IsMatch(id,"^[A-F0-9]{64}$");
     }
     internal static Preferences Read(string path,bool quick=false) {
         var p=new Preferences();
-        var laptop=p.For("Internal");
-        if(quick) laptop.Delay=10;
+        if(quick) p.Delay=10;
         if(!File.Exists(path)) return p;
         try {
-            foreach(string line in File.ReadAllLines(path)) {
+            var lines=File.ReadAllLines(path);
+            // 1.1.0 stored settings per display. Keep the old dimming selection.
+            var delays=new Dictionary<string,int>();
+            var hidden=new HashSet<string>();
+            bool legacy=false;
+            foreach(string line in lines) {
                 string[] fields=line.Split('=');
                 if(fields.Length!=2) continue;
                 var key=fields[0].Trim();
+                string value=fields[1].Trim();
                 bool flag;
-                if(key=="Paused" || key=="CheckUpdates") {
-                    if(bool.TryParse(fields[1],out flag)) {
-                        if(key=="Paused") p.Paused=flag;
-                        else p.CheckUpdates=flag;
-                    }
-                    continue;
-                }
-                // Unprefixed values from 1.0 belong only to the laptop.
-                var profile=laptop;
+                int delay;
                 int dot=key.IndexOf('.');
                 if(dot>=0) {
                     string id=key.Substring(0,dot);
-                    if(id!="Internal" && !System.Text.RegularExpressions.Regex.IsMatch(id,"^[A-F0-9]{64}$")) continue;
-                    profile=p.For(id);
-                    key=key.Substring(dot+1);
+                    if(!ValidId(id)) continue;
+                    string setting=key.Substring(dot+1);
+                    if(setting=="Dim" && bool.TryParse(value,out flag)) {
+                        legacy=true;
+                        if(flag) p.Selected.Add(id); else p.Selected.Remove(id);
+                    }
+                    if(setting=="AutoHide" && bool.TryParse(value,out flag) && flag) hidden.Add(id);
+                    if(setting=="DelaySeconds" && int.TryParse(value,out delay) &&
+                        Array.IndexOf(Delays,delay)>=0) delays[id]=delay;
+                    continue;
                 }
-                int delay;
                 switch(key) {
+                    case "Monitors":
+                        p.Selected.Clear();
+                        foreach(var id in value.Split(',')) if(ValidId(id)) p.Selected.Add(id);
+                        break;
                     case "DelaySeconds":
-                        if(int.TryParse(fields[1],out delay) && Array.IndexOf(Delays,delay)>=0) profile.Delay=delay;
+                        if(int.TryParse(value,out delay) && Array.IndexOf(Delays,delay)>=0) p.Delay=delay;
+                        break;
+                    case "Paused":
+                        if(bool.TryParse(value,out flag)) p.Paused=flag;
+                        break;
+                    case "CheckUpdates":
+                        if(bool.TryParse(value,out flag)) p.CheckUpdates=flag;
                         break;
                     case "AutoHide":
-                        if(bool.TryParse(fields[1],out flag)) profile.AutoHide=flag;
-                        break;
-                    case "Dim":
-                        if(bool.TryParse(fields[1],out flag)) profile.Dim=flag;
+                        if(bool.TryParse(value,out flag)) p.AutoHide=flag;
                         break;
                 }
+            }
+            if(legacy) {
+                // Prefer the laptop, then the first selected external display.
+                if(p.Selected.Contains("Internal") && delays.ContainsKey("Internal")) p.Delay=delays["Internal"];
+                else foreach(var id in p.Selected) {
+                    if(!delays.ContainsKey(id)) continue;
+                    p.Delay=delays[id];
+                    break;
+                }
+                // Never start hiding a previously visible taskbar during migration.
+                p.AutoHide=p.Selected.Count>0 && p.Selected.IsSubsetOf(hidden);
             }
         } catch(IOException) {} catch(UnauthorizedAccessException) {}
         return p;
@@ -71,13 +84,8 @@ internal sealed class Preferences {
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
-            var lines=new List<string>{"Paused="+Paused,"CheckUpdates="+CheckUpdates};
-            foreach(var pair in profiles) {
-                string prefix=pair.Key+".";
-                lines.Add(prefix+"DelaySeconds="+pair.Value.Delay);
-                lines.Add(prefix+"AutoHide="+pair.Value.AutoHide);
-                lines.Add(prefix+"Dim="+pair.Value.Dim);
-            }
+            string[] lines={"Paused="+Paused,"CheckUpdates="+CheckUpdates,
+                "Monitors="+String.Join(",",Selected),"DelaySeconds="+Delay,"AutoHide="+AutoHide};
             File.WriteAllLines(temp,lines,Encoding.UTF8);
             if(File.Exists(path)) File.Replace(temp,path,null);
             else File.Move(temp,path);

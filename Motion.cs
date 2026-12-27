@@ -5,20 +5,44 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
-// Only the capture worker accesses the two reusable full-resolution frames.
+// The worker fills the back buffer. Only accepted samples become the reference.
 sealed class Motion : IDisposable {
     const PixelFormat Format = PixelFormat.Format32bppRgb;
     Bitmap front, back;
     int previousSession = -1;
+    int pendingSession=-1,referenceFormat,pendingFormat;
+    bool pending;
+    Result pendingResult;
     DesktopCapture capture;
     DateTime retryAfter;
     internal string Backend {get{return front==null?"Idle":(capture==null?"GDI":capture.FloatFrame?"DXGI HDR":"DXGI");}}
     internal string Error {get;private set;}
-    public enum Result { First, Still, Moving }
+    public enum Result { First, Still, Moving, Interrupted }
 
+    internal void Accept() {
+        if(!pending) return;
+        previousSession=pendingSession;
+        referenceFormat=pendingFormat;
+        var swap=front;front=back;back=swap;
+        pending=false;
+    }
+    internal Result Stage(int session,int format,bool changed) {
+        pendingSession=session;
+        pendingFormat=format;
+        pending=true;
+        pendingResult=previousSession!=session || format!=referenceFormat ? Result.First :
+            changed ? Result.Moving : Result.Still;
+        return pendingResult;
+    }
+    internal Result NoFrame(int session) {
+        if(pending && pendingSession==session) return pendingResult;
+        return previousSession==session?Result.Still:Result.First;
+    }
     public Result Sample(Rectangle screen, int session, IntPtr mask) {
+        if(OverlayProbe.DesktopUnavailable()) return Result.Interrupted;
         var areas=AppAreas(screen,mask);
         if(areas.Count==0) {
+            if(OverlayProbe.DesktopUnavailable()) return Result.Interrupted;
             // No application on the desktop: wallpaper animation cannot wake
             // the screen. Stop duplicating frames until a window appears.
             if(front!=null || capture!=null) Dispose();
@@ -33,23 +57,25 @@ sealed class Motion : IDisposable {
         if(DateTime.UtcNow>=retryAfter) {
             try {
                 if(capture==null) { capture=new DesktopCapture(screen);first=true; }
-                if(!capture.Read(back,first)) return first ? Result.First : Result.Still;
+                if(!capture.Read(back,first)) {
+                    if(!first || previousSession!=session) return NoFrame(session);
+                    if(!capture.Read(back,true)) throw new TimeoutException();
+                }
                 Error=null;
             } catch(Exception e) {
                 if(capture!=null) capture.Dispose();
                 capture=null;Error=e.GetType().Name+" 0x"+e.HResult.ToString("X");
+                if(OverlayProbe.DesktopUnavailable()) return Result.Interrupted;
                 retryAfter=DateTime.UtcNow.AddSeconds(60);
-                first=true;
             }
         }
         if(capture==null) using (var g = Graphics.FromImage(back)) {
+            if(OverlayProbe.DesktopUnavailable()) return Result.Interrupted;
             g.CopyFromScreen(screen.Location, Point.Empty, screen.Size, CopyPixelOperation.SourceCopy);
         }
-        Result state = first ? Result.First :
-            (Changed(front, back, areas,capture!=null && !capture.FloatFrame,capture!=null && capture.FloatFrame) ? Result.Moving : Result.Still);
-        previousSession = session;
-        var swap = front; front = back; back = swap;
-        return state;
+        int format=capture==null?0:capture.FloatFrame?2:1;
+        return Stage(session,format,previousSession==session && referenceFormat==format &&
+            Changed(front,back,areas,format==1,format==2));
     }
 
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int left,top,right,bottom; }
@@ -170,8 +196,10 @@ sealed class Motion : IDisposable {
             } finally { b.UnlockBits(y); }
         } finally { a.UnlockBits(x); }
     }
-    public void ResetDisplay() {
-        Dispose();
+    public void Reopen() {
+        if(capture!=null) capture.Dispose();
+        capture=null;
+        pending=false;
         retryAfter=DateTime.MinValue;
         Error=null;
     }
@@ -181,6 +209,7 @@ sealed class Motion : IDisposable {
         if (front!=null) front.Dispose();
         if (back!=null) back.Dispose();
         front=back=null;
+        pending=false;
         previousSession=-1;
     }
 }
