@@ -83,12 +83,19 @@ internal sealed class DisplayGuard : Form {
         previous=current;
         return idle;
     }
+    void RecordExit(long now) {
+        if(settings.Brightness>0 && (counting || brightness.Active) && visit.Pending && !visit.Expired(now))
+            brightness.BriefExit();
+    }
     // In brightness mode there is no window to receive mouse-move events.
     // Observe short crossings between the more expensive desktop checks.
     internal void TrackPointer(Point mouse) {
         if(!panel.Contains(mouse)) {
             if(brightness.Previewing) ReadyToSample(true);
-            else visit.Leave();
+            else {
+                if(visit.Pending) RecordExit(clock.ElapsedMilliseconds);
+                visit.Leave();
+            }
             return;
         }
         if(!counting && !Protected) return;
@@ -99,6 +106,7 @@ internal sealed class DisplayGuard : Form {
     internal bool CheckPointer(Point mouse,Rectangle active,bool pressed,long now,bool overlayFocus=false) {
         // An exit may be the first event after the deadline.
         bool expired=brightness.Previewing && visit.Expired(now);
+        if(!panel.Contains(mouse)) RecordExit(now);
         bool ready=visit.Ready(panel,mouse,active,pressed,now,overlayFocus);
         if(expired) return false;
         if(brightness.Active && (ready || visit.Pending) && brightness.Previewing!=visit.Pending) {

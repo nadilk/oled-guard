@@ -76,7 +76,7 @@ class Tests {
     // its physical effect if a previous transition hasn't finished.
     sealed class FakeBrightness : IBrightnessDevice {
         internal int Value=70,Output=70,Writes,Duration,ReadFailures;
-        internal long Time,Finished=-5000;
+        internal long Time,Finished=-5000,IgnoreUntil;
         internal bool Fail,Violation;
         internal Action DuringSet;
         internal readonly BrightnessQueue Queue;
@@ -97,7 +97,7 @@ class Tests {
             Time+=Duration;
             Finished=Time;
             if(Fail) throw new IOException();
-            if(gap>=1100) Output=value;
+            if(gap>=1100 && Time>=IgnoreUntil) Output=value;
             Value=value;
         }
         internal void Advance(int ms=1200) {
@@ -218,6 +218,69 @@ class Tests {
         d.Advance();
         Check("exit during preview keeps normal level",d.Value==45 && !d.Violation && !d.Queue.Pending);
     }
+    static void TestCountdownBoundary() {
+        var panel=new Rectangle(-800,0,800,600);
+        var other=new Rectangle(0,0,800,600);
+        var settings=new Preferences {Delay=10,Brightness=15,PointerDelayMs=400};
+        var d=new FakeBrightness();
+        using(var mask=new DisplayGuard(new DisplayInfo {Bounds=panel},settings,2,d.Panel)) {
+            mask.ApplySample(Motion.Result.Still);
+            mask.CheckPointer(panel.Location,other,false,d.Time=9700);
+            mask.CheckPointer(other.Location,other,false,d.Time=9900);
+            // Model a display that echoes the first request during a transition.
+            d.IgnoreUntil=11000;
+            d.Time=10000;mask.Protect();d.Queue.Pump();
+            Check("countdown queues dim after recent exit",d.Writes==0 && !mask.Dimmed && d.Panel.Pending);
+            d.Advance(1099);
+            Check("wait from actual pointer exit",d.Writes==0);
+            d.Advance(1);d.Advance();
+            Check("countdown dim reaches panel once",d.Writes==1 && d.Output==15 && mask.Dimmed);
+        }
+        d=new FakeBrightness();
+        using(var mask=new DisplayGuard(new DisplayInfo {Bounds=panel},settings,2,d.Panel)) {
+            mask.ApplySample(Motion.Result.Still);
+            d.Time=10000;d.IgnoreUntil=10100;
+            mask.Protect();d.Queue.Pump();
+            Check("simulated early acknowledgement",d.Value==15 && d.Output==70);
+            mask.CheckPointer(panel.Location,other,false,d.Time=10020);
+            mask.CheckPointer(other.Location,other,false,d.Time=10150);
+            d.Advance(1050);
+            Check("overlapping visit invalidates initial acknowledgement",!mask.Dimmed && d.Writes==1);
+            d.Advance(150);d.Advance();d.Advance();
+            Check("one corrective dim after overlapping visit",d.Writes==2 && d.Output==15 && mask.Dimmed && !d.Violation);
+        }
+        d=new FakeBrightness();
+        using(var mask=new DisplayGuard(new DisplayInfo {Bounds=panel},settings,2,d.Panel)) {
+            mask.ApplySample(Motion.Result.Still);
+            mask.CheckPointer(panel.Location,other,false,0);
+            mask.TrackPointer(other.Location);
+            mask.Protect();d.Queue.Pump();
+            Check("fast pointer timer records exit before protection",d.Writes==0 && d.Panel.Pending);
+            d.Time+=950;
+            mask.CheckPointer(panel.Location,other,false,d.Time);
+            mask.CheckPointer(other.Location,other,false,d.Time+=100);
+            d.Advance(150);
+            Check("second brief visit replaces deadline",d.Writes==0 && d.Panel.Pending);
+            d.Value=45;d.Advance(1050);
+            Check("manual change during quiet period wins",!mask.Protected && d.Writes==0 && d.Value==45);
+        }
+        d=new FakeBrightness();
+        d.Panel.BriefExit();d.Panel.Dim(15);
+        var second=new FakeBrightness();
+        var secondPanel=new PanelBrightness(d.Queue,second);
+        secondPanel.Dim(10);d.Queue.Pump();
+        Check("quiet period does not stall another panel",second.Value==10 && d.Writes==0);
+        d.Panel.Restore();d.Advance();
+        Check("wake cancels deferred initial dim",d.Writes==0 && !d.Queue.Pending);
+        d.Panel.Dim(15);d.Queue.Pump();
+        d.Panel.Preview(true);d.Panel.BriefExit();d.Panel.Preview(false);
+        d.Panel.Restore();d.Advance();d.Advance();
+        Check("wake cancels corrective dim",d.Output==70 && d.Writes==2 && !d.Queue.Pending && !d.Violation);
+        d.Panel.Dim(15);d.Queue.Pump();
+        d.Panel.Preview(true);d.Panel.BriefExit();d.Panel.Preview(false);
+        d.Value=48;d.Advance();
+        Check("manual change cancels corrective dim",d.Writes==3 && !d.Panel.Active && d.Value==48);
+    }
     static void TestRapidPointer() {
         var panel=new Rectangle(-800,0,800,600);
         var other=new Rectangle(0,0,800,600);
@@ -315,6 +378,7 @@ class Tests {
         TestCoveredDisplay();
         TestBrightness();
         TestPointerBrightness();
+        TestCountdownBoundary();
         TestRapidPointer();
         TestQueue();
         Check("internal laptop connection",InternalDisplay.Embedded(0x80000000) && InternalDisplay.Embedded(11));

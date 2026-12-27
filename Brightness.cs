@@ -72,6 +72,7 @@ internal sealed class BrightnessQueue {
         return panel;
     }
     internal bool Pending {get{return pending.Count!=0;}}
+    internal long Now {get{return now();}}
     internal void Schedule(PanelBrightness panel) {
         if(!pending.Contains(panel)) pending.Add(panel);
     }
@@ -80,7 +81,9 @@ internal sealed class BrightnessQueue {
         if(pumping || !Pending || now()<next) return;
         pumping=true;
         try {
-            while(Pending) {
+            // A panel waiting for a short cursor visit to settle must not
+            // delay another panel's restore. Visit each slot at most once.
+            for(int remaining=pending.Count;remaining>0;remaining--) {
                 var panel=pending[0];
                 int? level=panel.NextWrite();
                 pending.RemoveAt(0);
@@ -88,6 +91,7 @@ internal sealed class BrightnessQueue {
                 // Rotate for fairness. A request arriving inside Set updates
                 // the same slot and cannot start another hardware call.
                 pending.Add(panel);
+                if(!level.HasValue && panel.WaitingForExit) continue;
                 if(!level.HasValue) {next=now()+IntervalMs;break;} // transient read error
                 try {panel.Device.Set(level.Value);}
                 catch { /* Verify even on error: the driver may have accepted the command. */ }
@@ -115,7 +119,9 @@ internal sealed class PanelBrightness {
     readonly BrightnessQueue queue;
     internal readonly IBrightnessDevice Device;
     int original,target,last,attempts,readErrors;
-    bool checking;
+    bool checking,initialDim;
+    long dimAfter;
+    internal bool WaitingForExit {get{return Pending && initialDim && !Previewing && queue.Now<dimAfter;}}
     internal bool Pending {get;private set;}
     internal int Level {get;private set;}
     internal bool Active {get;private set;}
@@ -132,12 +138,13 @@ internal sealed class PanelBrightness {
         if(Pending) queue.Schedule(this);
     }
     internal void Sent(int value) {
+        if(value==original || checking) initialDim=false;
         last=value;
         checking=Pending=true;
         if(target==value) attempts++;
     }
     internal int? NextWrite() {
-        if(!Pending) return null;
+        if(!Pending || WaitingForExit) return null;
         int value;
         try {value=Device.Read();}
         catch {
@@ -145,7 +152,7 @@ internal sealed class PanelBrightness {
             return Fail("Яркость недоступна");
         }
         readErrors=0;
-        if(!Pending) return null;
+        if(!Pending || WaitingForExit) return null;
         if(value!=Level && value!=original) {
             // A manual adjustment cancels both the request and any retry.
             Active=Previewing=false;
@@ -153,18 +160,23 @@ internal sealed class PanelBrightness {
         }
         // A delayed read can still echo the value before the last write.
         // Always send a reversal if that write wasn't verified yet.
-        if(value==target && (!checking || last==target)) {
+        // A brief visit during the first unverified dim can leave only
+        // the driver's echo. Reassert the latest level once after exit.
+        bool overlap=initialDim && checking && dimAfter!=0 && !Previewing;
+        if(!overlap && value==target && (!checking || last==target)) {
             last=value;
-            checking=Pending=false;
+            initialDim=checking=Pending=false;
             attempts=0;
             return null;
         }
         if(attempts>=3) return Fail("Яркость недоступна");
+        dimAfter=0;
         return target;
     }
     int? Fail(string message) {
         error=message;
-        checking=Pending=false;
+        initialDim=checking=Pending=false;
+        dimAfter=0;
         attempts=readErrors=0;
         return null;
     }
@@ -179,9 +191,13 @@ internal sealed class PanelBrightness {
         catch {return false;}
         target=last=original;
         Level=Math.Min(original,level);
+        initialDim=Level!=original;
         Active=true;
         Request(Level);
         return true;
+    }
+    internal void BriefExit() {
+        if(!Active || initialDim) dimAfter=queue.Now+BrightnessQueue.IntervalMs;
     }
     internal void Preview(bool show) {
         if(!Active || Previewing==show) return;
@@ -197,7 +213,8 @@ internal sealed class PanelBrightness {
     }
     internal void Restore() {
         if(!Active) return;
-        Active=Previewing=false;
+        initialDim=Active=Previewing=false;
+        dimAfter=0;
         Request(original);
     }
 }
