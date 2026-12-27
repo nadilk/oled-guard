@@ -5,6 +5,29 @@ using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.Threading;
 
+// Distinguish a short crossing from intentional use. Never create a new
+// mask while the cursor is on this panel, even during the grace period.
+internal sealed class PointerVisit {
+    internal const int GraceMs=750;
+    long? entered;
+    internal bool Pending {get;private set;}
+    internal void Leave() {entered=null;Pending=false;}
+    internal void Enter(long now) {
+        if(!entered.HasValue) entered=now;
+    }
+    internal bool Ready(Rectangle panel,Point mouse,Rectangle focus,bool pressed,long now) {
+        if(!panel.Contains(mouse)) Leave();
+        if(Guard.MayCover(panel,mouse,focus)) return true;
+        if(focus.IsEmpty || focus==panel || pressed || panel.IsEmpty) {
+            Leave();
+            return false;
+        }
+        Enter(now);
+        Pending=now-entered.Value<GraceMs;
+        return false;
+    }
+}
+
 // One non-activating mask and capture session per selected display.
 internal sealed class DisplayGuard : Form {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -19,6 +42,9 @@ internal sealed class DisplayGuard : Form {
     [StructLayout(LayoutKind.Sequential)] struct LastInput {public uint size,tick;}
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput input);
     readonly Stopwatch settle=new Stopwatch();
+    readonly Stopwatch clock=Stopwatch.StartNew();
+    readonly PointerVisit visit=new PointerVisit();
+    internal bool WaitingForPointer {get{return visit.Pending;}}
     uint? lastInput;
     int session,generation;
     bool suspended,reopen,confirming;
@@ -50,9 +76,18 @@ internal sealed class DisplayGuard : Form {
             return IdleSinceLastCheck(ref lastInput,input.tick) && !stopping && !SystemInformation.TerminalServerSession;
         }
         Point mouse; var focus=GetForegroundWindow();
-        return !stopping && Guard.EnabledFor(displayCount,SystemInformation.TerminalServerSession)
-            && focus!=IntPtr.Zero && GetCursorPos(out mouse)
-            && Guard.MayCover(panel,mouse,Screen.FromHandle(focus).Bounds);
+        if(stopping || !Guard.EnabledFor(displayCount,SystemInformation.TerminalServerSession)
+            || focus==IntPtr.Zero || !GetCursorPos(out mouse)) {
+            visit.Leave();
+            return false;
+        }
+        return visit.Ready(panel,mouse,Screen.FromHandle(focus).Bounds,
+            panel.Contains(mouse) && Control.MouseButtons!=MouseButtons.None,clock.ElapsedMilliseconds);
+    }
+    bool ReadyToSample() {
+        if(Available()) return true;
+        if(!visit.Pending) Wake("Экран используется");
+        return false;
     }
     internal void Wake(string reason) {
         generation++;
@@ -72,6 +107,7 @@ internal sealed class DisplayGuard : Form {
         Status=reason;
     }
     internal void SuspendCapture() {
+        visit.Leave();
         if(!suspended) {
             generation++;
             elapsed.Stop();
@@ -91,7 +127,7 @@ internal sealed class DisplayGuard : Form {
             reopen=true;
             lastSample.Reset();
         }
-        if(!Available()) {Wake("Экран используется");return;}
+        if(!ReadyToSample()) return;
         if(counting && !Visible && !confirming) Status=Guard.Countdown(settings.Delay,elapsed.Elapsed.TotalSeconds);
         if(busy) {
             if(lastSample.ElapsedMilliseconds>5000) Wake("Захват недоступен");
@@ -126,7 +162,7 @@ internal sealed class DisplayGuard : Form {
                     if(stopping || epoch!=generation) return;
                     try {
                         if(result==Motion.Result.Interrupted || OverlayProbe.Interrupted(panel)) {SuspendCapture();return;}
-                        if(!Available()) {Wake("Экран используется");return;}
+                        if(!ReadyToSample()) return;
                         if(!result.HasValue) {Wake("Захват недоступен");lastSample.Restart();return;}
                         ApplySample(result.Value);
                     } catch {Wake("Ожидание экрана");}
@@ -160,9 +196,10 @@ internal sealed class DisplayGuard : Form {
             return;
         }
         var current=InternalDisplay.List();
-        if(current.Length!=displayCount || !Array.Exists(current,display.Same) || !Available()) {
+        if(current.Length!=displayCount || !Array.Exists(current,display.Same)) {
             Wake("Проверка экрана");return;
         }
+        if(!ReadyToSample()) return;
         if(!SetWindowDisplayAffinity(Handle,0x11)) {Wake("Нельзя исключить маску");return;}
         Bounds=panel;
         Show();
@@ -172,8 +209,17 @@ internal sealed class DisplayGuard : Form {
     }
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
-        if(Visible && (displayCount==1?!Available():panel.Contains(Cursor.Position))) Wake("Экран используется");
+        if(!Visible) return;
+        if(displayCount==1) {
+            if(!Available()) Wake("Экран используется");
+        } else if(e.Button!=MouseButtons.None) Wake("Экран используется");
+        else if(panel.Contains(Cursor.Position)) visit.Enter(clock.ElapsedMilliseconds);
     }
+    protected override void OnMouseLeave(EventArgs e) {
+        base.OnMouseLeave(e);
+        if(!panel.Contains(Cursor.Position)) visit.Leave();
+    }
+    protected override void OnMouseWheel(MouseEventArgs e) {Wake("Экран используется");}
     protected override void OnMouseDown(MouseEventArgs e) {Wake("Экран используется");}
     protected override void Dispose(bool disposing) {
         if(disposing && !stopping) {

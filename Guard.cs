@@ -155,13 +155,14 @@ internal sealed class Guard : Form {
             return;
         }
         if(dirty || !scan.IsRunning || scan.ElapsedMilliseconds>=(displays.Length==0?2000:10000)) Detect();
-        bool covered=false;
+        bool covered=false,waiting=false;
         foreach(var mask in masks.Values) {
             try {mask.Tick();}
             catch {mask.Wake("Ожидание экрана");}
             covered|=mask.Visible;
+            waiting|=mask.WaitingForPointer;
         }
-        int interval=covered?80:200;
+        int interval=waiting?40:covered?80:200;
         if(timer.Interval!=interval) timer.Interval=interval;
         RefreshStatus();
     }

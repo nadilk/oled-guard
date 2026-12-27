@@ -137,6 +137,26 @@ class Tests {
         Check("focus on OLED",!Guard.MayCover(panel,cursor,panel));
         Check("cursor on OLED",!Guard.MayCover(panel,new Point(-1,1500),other));
         Check("using external",Guard.MayCover(panel,cursor,other));
+        var visit=new PointerVisit();
+        var edge=new Point(-1,300);
+        Check("no new mask on brief entry",!visit.Ready(panel,edge,other,false,100) && visit.Pending);
+        Check("movement within grace",!visit.Ready(panel,new Point(-100,400),other,false,630) && visit.Pending);
+        Check("brief crossing keeps timer",visit.Ready(panel,cursor,other,false,690) && !visit.Pending);
+        Check("new visit gets own grace",!visit.Ready(panel,edge,other,false,800) && visit.Pending);
+        Check("749ms stays covered",!visit.Ready(panel,edge,other,false,1549) && visit.Pending);
+        Check("750ms wakes",!visit.Ready(panel,edge,other,false,1550) && !visit.Pending);
+        Check("remaining on panel keeps it awake",!visit.Ready(panel,edge,other,false,2500) && !visit.Pending);
+        visit.Leave();
+        visit.Enter(3000);
+        visit.Enter(3700);
+        Check("mouse moves do not extend grace",!visit.Ready(panel,edge,other,false,3751) && !visit.Pending);
+        visit.Leave();
+        visit.Ready(panel,edge,other,false,4000);
+        Check("button bypasses grace",!visit.Ready(panel,edge,other,true,4001) && !visit.Pending);
+        visit.Ready(panel,edge,other,false,4100);
+        Check("focus bypasses grace",!visit.Ready(panel,edge,panel,false,4101) && !visit.Pending);
+        Check("unknown focus fails open",!visit.Ready(panel,edge,Rectangle.Empty,false,4200) && !visit.Pending);
+        Check("other monitor drag ignored",visit.Ready(panel,cursor,other,true,4500) && !visit.Pending);
         var portrait=new Rectangle(2560,-255,1080,1920);
         Check("independent screens",Guard.MayCover(portrait,cursor,other) &&
             !Guard.MayCover(other,cursor,other) && Guard.MayCover(panel,cursor,other));
