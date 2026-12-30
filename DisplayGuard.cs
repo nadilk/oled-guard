@@ -71,7 +71,9 @@ internal sealed class DisplayGuard : Form {
         panel=display.Bounds;
         AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None;
         BackColor=Color.Black; ShowInTaskbar=false; StartPosition=FormStartPosition.Manual;
-        TopMost=true; Text="OLED Guard"; Size=new Size(100,100);
+        // Form.TopMost activates the hidden handle during creation. Protect()
+        // sets the topmost position and NOACTIVATE together on first display.
+        Text="OLED Guard"; Size=new Size(100,100);
         if(shadeOpacity>0) {Enabled=false;Opacity=shadeOpacity/100.0;}
         Status="Оценка изображения";
     }
@@ -188,11 +190,13 @@ internal sealed class DisplayGuard : Form {
     }
     internal void Tick() {
         if(Protected && !suspended && !confirming) Status=ProtectedStatus;
-        if(HandleOverlay(OverlayProbe.Inspect(panel))) return;
+        IntPtr bar;
+        if(HandleOverlay(OverlayProbe.Inspect(panel,Dimmed?Handle:IntPtr.Zero,out bar))) return;
         if(suspended && !settle.IsRunning) settle.Start();
         bool settling=suspended && settle.ElapsedMilliseconds<600;
         if(settling && !Protected) return;
         if(!ReadyToSample() || settling) return;
+        if(bar!=IntPtr.Zero && Dimmed) RestoreAboveTaskbar(Handle,bar);
         if(busy) {
             if(lastSample.ElapsedMilliseconds>5000) Wake("Захват недоступен");
             return;
@@ -279,9 +283,19 @@ internal sealed class DisplayGuard : Form {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr h,string key,IntPtr value);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int command);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint command);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
     const uint NoActivate=0x10,ShowWindowFlag=0x40,NoOwnerZOrder=0x200;
     static readonly IntPtr TopmostWindow=new IntPtr(-1);
+    internal static void RestoreAboveTaskbar(IntPtr mask,IntPtr bar) {
+        // Insert immediately above the taskbar, leaving menus and other higher
+        // windows in place. Do not re-show the mask or change keyboard focus.
+        const uint Previous=3,NoSize=1,NoMove=2;
+        var above=GetWindow(bar,Previous);
+        if(above==mask) return;
+        SetWindowPos(mask,above==IntPtr.Zero?TopmostWindow:above,0,0,0,0,
+            NoMove|NoSize|NoActivate|NoOwnerZOrder);
+    }
     void HideMask() {
         if(Dimmed) ShowWindow(Handle,0); // SW_HIDE
     }

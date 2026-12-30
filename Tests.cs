@@ -90,6 +90,47 @@ class Tests {
             Check("explicit wake during interruption",hides.Count==3 && !mask.Dimmed);
         }
     }
+    delegate bool VisitWindow(IntPtr h,IntPtr data);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool EnumWindows(VisitWindow visit,IntPtr data);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr GetActiveWindow();
+    static string Order(IntPtr menu,IntPtr bar,IntPtr mask) {
+        string order="";
+        EnumWindows(delegate(IntPtr h,IntPtr unused) {
+            if(h==menu) order+="M";
+            if(h==bar) order+="B";
+            if(h==mask) order+="L";
+            return order.Length<3;
+        },IntPtr.Zero);
+        return order;
+    }
+    static void TestTaskbarOrder() {
+        // Three offscreen topmost windows stand in for the mask, taskbar and a menu.
+        var desktop=System.Windows.Forms.SystemInformation.VirtualScreen;
+        var panel=new Rectangle(desktop.Left-512,desktop.Top-512,160,120);
+        var display=new DisplayInfo {Bounds=panel};
+        foreach(int opacity in new[]{0,85}) {
+            using(var mask=new DisplayGuard(display,new Preferences {ShadeOpacity=opacity},2))
+            using(var bar=new DisplayGuard(display,new Preferences(),2))
+            using(var menu=new DisplayGuard(display,new Preferences(),2)) {
+                var active=GetActiveWindow();
+                mask.Protect();
+                Check("creation and first show preserve focus "+opacity,active==GetActiveWindow());
+                var hides=new HideCounter(mask);
+                var status=mask.Status;
+                bar.Protect();
+                menu.Protect();
+                Check("taskbar raised above mask "+opacity,Order(menu.Handle,bar.Handle,mask.Handle)=="MBL");
+                Check("other topmost windows are not taskbars "+opacity,!OledTaskbar.VisibleOn(menu.Handle,panel));
+                active=GetActiveWindow();
+                DisplayGuard.RestoreAboveTaskbar(mask.Handle,bar.Handle);
+                Check("layer above taskbar but below menu "+opacity,Order(menu.Handle,bar.Handle,mask.Handle)=="MLB");
+                Check("reorder preserves protection and focus "+opacity,mask.Dimmed && mask.Bounds==panel &&
+                    mask.Status==status && active==GetActiveWindow() && hides.Count==0);
+            }
+        }
+    }
     static void TestShade() {
         var desktop=System.Windows.Forms.SystemInformation.VirtualScreen;
         var panel=new Rectangle(desktop.Left-512,desktop.Top-512,96,96);
@@ -139,6 +180,7 @@ class Tests {
     static void Main() {
         TestUpdates();
         TestCoveredDisplay();
+        TestTaskbarOrder();
         TestShade();
         Check("internal laptop connection",InternalDisplay.Embedded(0x80000000) && InternalDisplay.Embedded(11));
         Check("exclude HDMI and external DP",!InternalDisplay.Embedded(5) && !InternalDisplay.Embedded(10));

@@ -52,18 +52,28 @@ internal static class OverlayProbe {
         return DwmGetWindowAttribute(h,14,out cloaked,4)!=0 || cloaked==0;
     }
     internal static State Inspect(Rectangle panel) {
+        IntPtr unused;
+        return Inspect(panel,IntPtr.Zero,out unused);
+    }
+    internal static State Inspect(Rectangle panel,IntPtr mask,out IntPtr taskbarAbove) {
+        taskbarAbove=IntPtr.Zero;
         var focus=GetForegroundWindow();
         Point mouse;
         if(focus==IntPtr.Zero || !GetCursorPos(out mouse)) return State.Interrupted;
         uint style=Style(focus,-20);
         State overlay=Covers(focus,panel,style)?Classify(style):State.Clear;
-        // Only visit the always-on-top group, not the entire desktop at every tick.
+        // Explorer may raise the taskbar within the topmost group after Task View.
+        // Reuse this top-down scan and stop looking for a bar at the mask.
+        IntPtr bar=IntPtr.Zero;
         EnumWindows(delegate(IntPtr h,IntPtr unused) {
             uint ex=Style(h,-20);
             if((ex&Topmost)==0) return false;
+            if(h==mask) mask=IntPtr.Zero;
+            else if(mask!=IntPtr.Zero && bar==IntPtr.Zero && OledTaskbar.VisibleOn(h,panel)) bar=h;
             if(h!=focus && Covers(h,panel,ex)) overlay=Classify(ex);
             return overlay!=State.Activity;
         },IntPtr.Zero);
+        taskbarAbove=bar;
         return overlay;
     }
 }

@@ -69,6 +69,11 @@ internal sealed class OledTaskbar : IDisposable {
         GetClassName(h,s,s.Capacity);
         return s.ToString()=="Shell_SecondaryTrayWnd" || s.ToString()=="Shell_TrayWnd";
     }
+    internal static bool VisibleOn(IntPtr h,Rectangle screen) {
+        Rect r;Info mi;
+        return IsWindowVisible(h) && GetWindowRect(h,out r) && screen.IntersectsWith(r.Bounds) &&
+            IsBar(h) && Monitor(h,out mi) && mi.monitor.Bounds==screen;
+    }
     internal static bool OnEdge(Rectangle screen,Point p) {
         return screen.Contains(p) && p.Y>=screen.Bottom-3;
     }
