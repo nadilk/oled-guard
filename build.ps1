@@ -19,7 +19,7 @@ try {
     }
     $common = '/nologo','/unsafe','/optimize+','/platform:x64','/codepage:65001',
               '/r:System.Web.Extensions.dll','/win32icon:assets\OLED-Guard.ico','/resource:assets\OLED-Guard.ico,OLED-Guard.ico'
-    $sources = 'Guard.cs','DisplayGuard.cs','OverlayProbe.cs','Updates.cs','Motion.cs','DesktopCapture.cs','Preferences.cs','OledTaskbar.cs',
+    $sources = 'Guard.cs','Ui.cs','DisplayGuard.cs','OverlayProbe.cs','Updates.cs','Motion.cs','DesktopCapture.cs','Preferences.cs','OledTaskbar.cs',
                'Startup.cs','InternalDisplay.cs','Version.cs','UpdateMenu.cs'
     $testExe = Join-Path $env:TEMP ("OLED-Tests-" + [Guid]::NewGuid().ToString('N') + ".exe")
     try {

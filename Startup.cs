@@ -44,7 +44,7 @@ internal sealed class Startup {
         }
         if(target!=null && !String.Equals(Path.GetFileName(target),"OLED-Guard.exe",StringComparison.OrdinalIgnoreCase)
            && !String.Equals(target,exe,StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Имя ярлыка уже используется другой программой.");
+            throw new IOException(Ui.T("Another program already uses this shortcut name.","Имя ярлыка уже используется другой программой."));
         Shortcut(path,item=>{
             item.TargetPath=exe;
             item.Arguments="";
@@ -53,6 +53,6 @@ internal sealed class Startup {
             item.Description="OLED Guard";
             item.Save();
         });
-        if(!Registered) throw new IOException("Не удалось проверить ярлык.");
+        if(!Registered) throw new IOException(Ui.T("Could not verify the shortcut.","Не удалось проверить ярлык."));
     }
 }

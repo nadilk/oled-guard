@@ -2,6 +2,8 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Globalization;
+using System.Windows.Forms;
 
 class Tests {
     static bool Invalid(string json) {
@@ -86,7 +88,7 @@ class Tests {
             mask.SuspendCapture();
             mask.SuspendCapture();
             Check("interruption preserves mask",hides.Count==2 && mask.Dimmed);
-            mask.Wake("Экран используется");
+            mask.Wake(DisplayState.InUse);
             Check("explicit wake during interruption",hides.Count==3 && !mask.Dimmed);
         }
     }
@@ -144,6 +146,10 @@ class Tests {
                 Check("layer displayed "+opacity,mask.Dimmed && mask.Bounds==panel &&
                     Math.Abs(mask.Opacity-opacity/100.0)<0.005 && mask.Status==Guard.ModeLabel(opacity));
                 var handle=mask.Handle;
+                Ui.Use("en");
+                Check("live language change keeps layer "+opacity,mask.Status=="Black overlay "+opacity+"%" &&
+                    mask.Dimmed && mask.Handle==handle);
+                Ui.Use("ru");
                 Check("passive shade opts out of fullscreen "+opacity,!mask.Enabled &&
                     GetProp(handle,"NonRudeHWND")==new IntPtr(1));
                 Check("own foreground does not wake layer "+opacity,
@@ -162,13 +168,13 @@ class Tests {
                 mask.CheckPointer(panel.Location,desktop,false,21000);
                 Check("layer commits long visit "+opacity,!mask.CheckPointer(desktop.Location,desktop,false,21400)
                     && !mask.WaitingForPointer && !mask.Dimmed);
-                mask.Wake("Экран используется");
+                mask.Wake(DisplayState.InUse);
                 mask.CheckPointer(desktop.Location,desktop,false,21500);
                 Check("no stale layer on exit "+opacity,!mask.Dimmed && !mask.Protected);
                 mask.Protect();
                 mask.CheckPointer(panel.Location,desktop,false,22000);
                 Check("click cancels layer return "+opacity,!mask.CheckPointer(panel.Location,desktop,true,22010) && !mask.WaitingForPointer);
-                mask.Wake("Экран используется");
+                mask.Wake(DisplayState.InUse);
                 mask.Protect();
                 mask.ApplySample(Motion.Result.Moving);
                 mask.ApplySample(Motion.Result.Moving);
@@ -176,8 +182,51 @@ class Tests {
             }
         }
     }
+    static ToolStripMenuItem Option(ToolStripItemCollection items,string text) {
+        foreach(ToolStripItem item in items)
+            if(item.Text==text && item is ToolStripMenuItem) return (ToolStripMenuItem)item;
+        throw new Exception("Missing menu option "+text);
+    }
+    static void TestLanguages() {
+        var ru=new CultureInfo("ru-RU");
+        var en=new CultureInfo("en-US");
+        Check("Windows UI language",Ui.Resolve("auto",ru)=="ru" && Ui.Resolve("auto",en)=="en");
+        Check("English fallback",Ui.Resolve("auto",new CultureInfo("de-DE"))=="en");
+        Check("manual language overrides Windows",Ui.Resolve("en",ru)=="en" && Ui.Resolve("ru",en)=="ru");
+        string file=Path.Combine(Path.GetTempPath(),"OLED-"+Guid.NewGuid().ToString("N")+".ini");
+        try {
+            File.WriteAllText(file,"Language=unknown\nDelaySeconds=10\nPointerDelayMs=400\nShadeOpacity=85");
+            var prefs=Preferences.Read(file);
+            Check("unknown language follows Windows",prefs.Language=="auto");
+            prefs.Language="ru";
+            using(var app=new Guard(prefs,file)) {
+                var items=app.TrayMenu.Items;
+                var languages=Option(items,"Language / Язык").DropDownItems;
+                Check("Russian menu",Option(languages,"Русский").Checked && Option(items,"Активно").Checked);
+                Option(languages,"English").PerformClick();
+                Check("English selected",Option(languages,"English").Checked && !Option(languages,"Русский").Checked);
+                Check("English delay menu",Option(Option(items,"Delay · 10 s").DropDownItems,"10 s").Checked);
+                Check("English mode menu",Option(Option(items,"Protection mode · Black overlay 85%").DropDownItems,"Black overlay 85%").Checked);
+                Check("English pointer menu",Option(Option(items,"Pointer grace period · 400 ms").DropDownItems,"400 ms").Checked);
+                Check("English updates",Option(Option(items,"Updates · "+Release.Current).DropDownItems,"Check automatically").Checked &&
+                    Release.SetupArgs.Contains("/LANG=en"));
+                Check("English countdown",Guard.Countdown(60,1.1)=="Dimming in 00:59");
+                var saved=Preferences.Read(file);
+                Check("language persists without changing protection",saved.Language=="en" && saved.Delay==10 &&
+                    saved.PointerDelayMs==400 && saved.ShadeOpacity==85 && saved.Selected.Contains("Internal"));
+                Option(languages,"Русский").PerformClick();
+                Check("return to Russian",Option(items,"Активно").Checked && Preferences.Read(file).Language=="ru" &&
+                    Release.SetupArgs.Contains("/LANG=ru"));
+                Option(languages,"Как в Windows").PerformClick();
+                Check("return to Windows language",Preferences.Read(file).Language=="auto" &&
+                    Ui.Language==Ui.Resolve("auto",CultureInfo.CurrentUICulture));
+            }
+        } finally {Ui.Use("ru");if(File.Exists(file)) File.Delete(file);}
+    }
     [STAThread]
     static void Main() {
+        Ui.Use("ru");
+        TestLanguages();
         TestUpdates();
         TestCoveredDisplay();
         TestTaskbarOrder();

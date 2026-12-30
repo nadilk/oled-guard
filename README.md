@@ -4,21 +4,25 @@
 
 # OLED Guard
 
-OLED Guard затемняет экран, когда вы им не пользуетесь и картинка на нём не меняется. Удобно, если вы работаете на внешнем мониторе, а ноутбук стоит открытым.
+**English** · [Русский](README.ru.md)
 
-**[Скачать для Windows 11 x64](https://github.com/nadilk/oled-guard/releases/latest)** · [Сообщить о проблеме](https://github.com/nadilk/oled-guard/issues)
+OLED Guard dims a display when you’re not using it and the picture stays still. You can keep working on an external monitor while your laptop’s OLED screen dims automatically.
 
-## Как настроить
+**[Download for Windows 11 x64](https://github.com/nadilk/oled-guard/releases/latest)** · [Report an issue](https://github.com/nadilk/oled-guard/issues)
 
-1. Скачайте и запустите `OLED-Guard-Setup-…-x64.exe`. Для запуска без установки выберите `OLED-Guard.exe`.
-2. Щёлкните правой кнопкой по значку OLED Guard в трее. В меню **«Мониторы»** отметьте нужные экраны. По умолчанию выбран встроенный экран ноутбука.
-3. В меню **«Режим защиты»** выберите полное затемнение или полупрозрачный чёрный слой. Чем выше процент, тем темнее экран. Яркость в Windows останется прежней.
-4. В меню **«Задержка»** задайте время до затемнения. По умолчанию — 3 минуты.
+## Getting started
 
-Если у вас несколько мониторов, включите в Windows режим **«Расширить»**. При наведении курсора полупрозрачный слой сразу исчезает. Если вы случайно задели экран и тут же увели курсор, слой вернётся без повторного отсчёта.
+1. Run `OLED-Guard-Setup-…-x64.exe` or download `OLED-Guard.exe` to use the app without installing it.
+2. Right-click the tray icon and open **Monitors**. Select the displays you want to dim. By default, only the laptop’s built-in display is selected.
+3. Under **Protection mode**, choose **Full blackout** or a **Black overlay**. Higher percentages make the overlay darker. Your Windows brightness setting stays the same.
+4. Set **Delay** to choose how long to wait before dimming. The default is three minutes.
 
-**При демонстрации экрана собеседники могут видеть содержимое затемнённого экрана.** Сама программа обрабатывает изображение на компьютере и не сохраняет снимки.
+To change the language, open **Language / Язык** in the tray menu. The app defaults to Russian on Russian-language Windows installations and English everywhere else.
 
-## Сборка
+For multiple monitors, choose **Extend** in Windows. Moving the pointer onto a dimmed display immediately removes the translucent overlay. If you move it back quickly, the overlay returns without restarting the timer.
 
-Запустите `.\build.ps1` в PowerShell. Скрипт выполнит тесты и сохранит программу в папку `releases`. Для сборки установщика укажите путь к компилятору Inno Setup 6 через `-Iscc`.
+**When you share your screen, others may see the windows beneath the overlay.** OLED Guard compares frames locally and never saves screenshots.
+
+## Build
+
+Run `.\build.ps1` in PowerShell to run the tests and build the app in the `releases` folder. To build the installer too, pass the path to the Inno Setup 6 compiler with `-Iscc`.

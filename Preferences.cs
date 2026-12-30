@@ -12,6 +12,7 @@ internal sealed class Preferences {
             "OLED-Guard","settings.ini");}
     }
     internal readonly HashSet<string> Selected=new HashSet<string>{"Internal"};
+    internal string Language="auto";
     internal int Delay=180;
     internal int PointerDelayMs=500;
     internal int ShadeOpacity;
@@ -53,6 +54,9 @@ internal sealed class Preferences {
                     continue;
                 }
                 switch(key) {
+                    case "Language":
+                        if(value=="en" || value=="ru" || value=="auto") p.Language=value;
+                        break;
                     case "ShadeOpacity":
                         int opacity;
                         if(int.TryParse(value,out opacity) && (opacity==0 || Array.IndexOf(ShadeLevels,opacity)>=0)) {
@@ -107,7 +111,7 @@ internal sealed class Preferences {
         try {
             string[] lines={"Paused="+Paused,"CheckUpdates="+CheckUpdates,
                 "Monitors="+String.Join(",",Selected),"DelaySeconds="+Delay,"AutoHide="+AutoHide,
-                "PointerDelayMs="+PointerDelayMs,"ShadeOpacity="+ShadeOpacity};
+                "PointerDelayMs="+PointerDelayMs,"ShadeOpacity="+ShadeOpacity,"Language="+Language};
             File.WriteAllLines(temp,lines,Encoding.UTF8);
             if(File.Exists(path)) File.Replace(temp,path,null);
             else File.Move(temp,path);

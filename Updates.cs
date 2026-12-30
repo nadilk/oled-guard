@@ -13,7 +13,7 @@ internal sealed class Release {
     internal static readonly Version Current=Version.Parse(Application.ProductVersion);
     const string Repository="nadilk/oled-guard";
     internal const string Page="https://github.com/"+Repository+"/releases";
-    internal const string SetupArgs="/SILENT /NORESTART /LANG=ru /OLEDUPDATE=1";
+    internal static string SetupArgs {get{return "/SILENT /NORESTART /LANG="+Ui.Language+" /OLEDUPDATE=1";}}
     internal Version Version {get;private set;}
     internal string Url {get;private set;}
     internal string Digest {get;private set;}
@@ -45,14 +45,14 @@ internal sealed class Release {
         if(data==null || data.draft!=false || data.prerelease!=false || data.assets==null ||
             !Regex.IsMatch(data.tag_name??"",@"\Av[0-9]+\.[0-9]+\.[0-9]+\z") ||
             !Version.TryParse(data.tag_name.Substring(1),out v) || "v"+v!=data.tag_name)
-            throw new InvalidDataException("Неверные данные релиза.");
+            throw new InvalidDataException(Ui.T("Invalid release information.","Неверные данные релиза."));
         string name=portable?"OLED-Guard.exe":"OLED-Guard-Setup-"+v+"-x64.exe";
         string url=Page+"/download/v"+v+"/"+name;
         var matches=Array.FindAll(data.assets,a=>a!=null && a.name==name);
         if(matches.Length!=1 || matches[0].browser_download_url!=url ||
             !Regex.IsMatch(matches[0].digest??"",@"\Asha256:[0-9a-f]{64}\z") ||
             matches[0].size<=0 || matches[0].size>64*1024*1024)
-            throw new InvalidDataException("Нет подходящего файла с контрольной суммой.");
+            throw new InvalidDataException(Ui.T("No matching file with a checksum was found.","Нет подходящего файла с контрольной суммой."));
         return new Release {Version=v,Portable=portable,Size=matches[0].size,Url=url,
             Digest=matches[0].digest.Substring(7)};
     }
@@ -61,7 +61,7 @@ internal sealed class Release {
         for(int i=0;i<4;i++) {
             if(uri.Scheme!="https" || !uri.IsDefaultPort ||
                 (uri.Host!="api.github.com" && uri.Host!="github.com" && uri.Host!="release-assets.githubusercontent.com"))
-                throw new InvalidDataException("Неожиданный адрес загрузки.");
+                throw new InvalidDataException(Ui.T("Unexpected download URL.","Неожиданный адрес загрузки."));
             var request=(HttpWebRequest)WebRequest.Create(uri);
             request.UserAgent="OLED-Guard/"+Current;
             request.AllowAutoRedirect=false;
@@ -71,20 +71,20 @@ internal sealed class Release {
                 if(code==301 || code==302 || code==303 || code==307 || code==308) {
                     uri=new Uri(uri,response.Headers["Location"]);continue;
                 }
-                if(code!=200 || response.ContentLength>limit) throw new InvalidDataException("Ошибка загрузки.");
+                if(code!=200 || response.ContentLength>limit) throw new InvalidDataException(Ui.T("Download failed.","Ошибка загрузки."));
                 using(var stream=response.GetResponseStream()) {
                     var buf=new byte[65536];
                     int n;
                     while((n=stream.Read(buf,0,buf.Length))>0) {
                         limit-=n;
-                        if(limit<0) throw new InvalidDataException("Превышен размер файла.");
+                        if(limit<0) throw new InvalidDataException(Ui.T("File size limit exceeded.","Превышен размер файла."));
                         output.Write(buf,0,n);
                     }
                 }
                 return;
             }
         }
-        throw new InvalidDataException("Слишком много перенаправлений.");
+        throw new InvalidDataException(Ui.T("Too many redirects.","Слишком много перенаправлений."));
     }
     internal static Release Latest() {
         ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
@@ -106,15 +106,15 @@ internal sealed class Release {
         using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)) {
             try {
                 Fetch(Url,output,Size);
-                if(!Matches(output,Size,Digest)) throw new InvalidDataException("Контрольная сумма не совпадает.");
+                if(!Matches(output,Size,Digest)) throw new InvalidDataException(Ui.T("Checksum mismatch.","Контрольная сумма не совпадает."));
             } catch {output.Close();File.Delete(path);throw;}
         }
         return path;
     }
     internal void Install(string path) {
-        if(Version<=Current || Installed==Portable) throw new InvalidOperationException("Повторите проверку обновлений.");
+        if(Version<=Current || Installed==Portable) throw new InvalidOperationException(Ui.T("Check for updates again.","Повторите проверку обновлений."));
         using(var input=File.OpenRead(path)) {
-            if(!Matches(input,Size,Digest)) throw new InvalidDataException("Не удалось проверить обновление.");
+            if(!Matches(input,Size,Digest)) throw new InvalidDataException(Ui.T("Could not verify the update.","Не удалось проверить обновление."));
             if(!Portable) {
                 Process.Start(new ProcessStartInfo(path,SetupArgs) {UseShellExecute=false,
                     WorkingDirectory=Path.GetDirectoryName(path)});

@@ -1,4 +1,4 @@
-#define Product "OLED Guard"
+﻿#define Product "OLED Guard"
 #define Exe "OLED-Guard.exe"
 #ifndef ReleaseDir
   #define ReleaseDir "..\..\releases"
@@ -37,6 +37,10 @@ RestartApplications=no
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
+[CustomMessages]
+en.CloseGuard=Close OLED Guard from the system tray and retry.
+ru.CloseGuard=Закройте OLED Guard через меню в трее и повторите попытку.
+
 [Files]
 Source: "{#ReleaseDir}\{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -66,6 +70,6 @@ begin
   Path := ExpandConstant('{app}\{#Exe}');
   if FileExists(Path) then begin
     if not Exec(Path, '--exit', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
-      Result := 'Close OLED Guard from the system tray and retry.';
+      Result := CustomMessage('CloseGuard');
   end;
 end;

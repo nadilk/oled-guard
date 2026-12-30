@@ -7,13 +7,14 @@ internal sealed class UpdateMenu : IDisposable {
     readonly NotifyIcon tray;
     readonly Preferences prefs;
     readonly Timer timer=new Timer();
-    readonly ToolStripMenuItem menu=new ToolStripMenuItem("Обновления · "+Release.Current);
-    readonly ToolStripMenuItem check=new ToolStripMenuItem("Проверить сейчас");
+    readonly ToolStripMenuItem menu=new ToolStripMenuItem();
+    readonly ToolStripMenuItem check=new ToolStripMenuItem();
     readonly ToolStripMenuItem result=new ToolStripMenuItem {Enabled=false,Visible=false};
     readonly ToolStripMenuItem install=new ToolStripMenuItem();
-    readonly ToolStripMenuItem automatic=new ToolStripMenuItem("Проверять автоматически");
+    readonly ToolStripMenuItem automatic=new ToolStripMenuItem();
+    readonly ToolStripMenuItem github=new ToolStripMenuItem();
     Release available;
-    bool busy,disposed;
+    bool busy,disposed,downloading,failed,hasResult;
     internal UpdateMenu(Control owner,NotifyIcon tray,ContextMenuStrip parent,Preferences prefs,Action save) {
         this.owner=owner;this.tray=tray;this.prefs=prefs;
         install.Visible=false;
@@ -30,10 +31,11 @@ internal sealed class UpdateMenu : IDisposable {
             prefs.CheckUpdates=automatic.Checked;
             save();Start();
         };
-        menu.DropDownItems.Add("Релизы на GitHub",null,delegate {
+        menu.DropDownItems.Add(github);
+        github.Click+=delegate {
             try {Process.Start(Release.Page);}
             catch(Exception e) {Notify(e.Message,true);}
-        });
+        };
         timer.Tick+=delegate {timer.Interval=86400000;Check(false);};
     }
     internal void Start() {
@@ -43,19 +45,34 @@ internal sealed class UpdateMenu : IDisposable {
     void Notify(string message,bool error=false) {
         tray.ShowBalloonTip(5500,"OLED Guard",message,error?ToolTipIcon.Warning:ToolTipIcon.Info);
     }
-    void Run(string label,Func<Action> work,bool manual) {
+    internal void RefreshLanguage() {
+        menu.Text=!busy?Ui.T("Updates · ","Обновления · ")+Release.Current:
+            downloading?Ui.T("Downloading update…","Загрузка обновления…"):Ui.T("Checking for updates…","Проверка обновлений…");
+        check.Text=Ui.T("Check now","Проверить сейчас");
+        automatic.Text=Ui.T("Check automatically","Проверять автоматически");
+        github.Text=Ui.T("Releases on GitHub","Релизы на GitHub");
+        result.Visible=hasResult;
+        result.Text=failed?Ui.T("Connection or verification failed","Ошибка подключения или проверки"):
+            available==null?Ui.T("You're up to date","Установлена актуальная версия"):AvailableText(available);
+        install.Visible=available!=null;
+        if(available!=null) install.Text=Ui.T("Update to ","Обновить до ")+available.Version+"…";
+    }
+    static string AvailableText(Release release) {
+        return String.Format(Ui.T("Version {0} is available","Доступна версия {0}"),release.Version);
+    }
+    void Run(bool download,Func<Action> work,bool manual) {
         if(busy || disposed) return;
         busy=true;
-        menu.Text=label;
+        downloading=download;
+        RefreshLanguage();
         check.Enabled=install.Enabled=false;
         System.Threading.ThreadPool.QueueUserWorkItem(delegate {
             Action done;
             try {done=work();}
             catch(Exception e) {
                 done=delegate {
-                    result.Text="Ошибка подключения или проверки";
-                    result.Visible=true;
-                    if(manual) Notify("Не удалось выполнить обновление. "+e.Message,true);
+                    failed=hasResult=true;
+                    if(manual) Notify(Ui.T("Update failed. ","Не удалось выполнить обновление. ")+e.Message,true);
                     else timer.Interval=3600000;
                 };
             }
@@ -64,44 +81,42 @@ internal sealed class UpdateMenu : IDisposable {
                     if(disposed) return;
                     busy=false;
                     check.Enabled=install.Enabled=true;
-                    menu.Text="Обновления · "+Release.Current;
                     done();
+                    RefreshLanguage();
                 });
             } catch(InvalidOperationException) {}
         });
     }
     void Check(bool manual) {
-        Run("Проверка обновлений…",delegate {
+        Run(false,delegate {
             Release.CleanCache();
             var latest=Release.Latest();
             return delegate {
                 if(!manual && !prefs.CheckUpdates) return;
-                result.Visible=true;
+                hasResult=true;
+                failed=false;
                 if(latest.Version>Release.Current) {
-                    result.Text="Доступна версия "+latest.Version;
                     bool changed=available==null || latest.Version!=available.Version;
                     available=latest;
-                    install.Text="Обновить до "+latest.Version+"…";
-                    install.Visible=true;
-                    if(manual || changed) Notify("Доступна версия "+latest.Version+". Обновление можно установить из меню в трее.");
+                    if(manual || changed) Notify(AvailableText(latest)+Ui.T(". Install it from the tray menu.",". Обновление можно установить из меню в трее."));
                 } else {
-                    result.Text="Установлена актуальная версия";
-                    install.Visible=false;available=null;
-                    if(manual) Notify("Установлена актуальная версия "+Release.Current+".");
+                    available=null;
+                    if(manual) Notify(String.Format(Ui.T("OLED Guard {0} is up to date.","Установлена актуальная версия {0}."),Release.Current));
                 }
             };
         },manual);
     }
     void BeginInstall() {
         var release=available;
-        if(busy || release==null || MessageBox.Show("Скачать OLED Guard "+release.Version+
-            " с GitHub и перезапустить приложение?\n\nНастройки сохранятся.","OLED Guard",
+        if(busy || release==null || MessageBox.Show(String.Format(Ui.T(
+            "Download OLED Guard {0} from GitHub and restart the app?\n\nYour settings will be kept.",
+            "Скачать OLED Guard {0} с GitHub и перезапустить приложение?\n\nНастройки сохранятся."),release.Version),"OLED Guard",
             MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes || disposed) return;
-        Run("Загрузка обновления…",delegate {
+        Run(true,delegate {
             string path=release.Download();
             return delegate {
                 try {release.Install(path);}
-                catch(Exception e) {Notify("Не удалось установить обновление. "+e.Message,true);}
+                catch(Exception e) {Notify(Ui.T("Could not install the update. ","Не удалось установить обновление. ")+e.Message,true);}
             };
         },true);
     }

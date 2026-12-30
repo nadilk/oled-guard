@@ -73,9 +73,9 @@ internal static class InternalDisplay {
                 string key=Key(builtin,target.path);
                 var screen=Array.Find(screens,s=>String.Equals(s.DeviceName,data.name,StringComparison.OrdinalIgnoreCase));
                 if(key==null || screen==null || list.Exists(d=>d.Id==key || d.Bounds==screen.Bounds)) return empty;
-                string label=builtin?"Встроенный":String.IsNullOrWhiteSpace(target.name)?"Монитор":target.name.Trim();
                 string number=screen.DeviceName.Replace(@"\\.\DISPLAY","");
-                list.Add(new DisplayInfo {Id=key,Bounds=screen.Bounds,Name=number+" · "+label,DevicePath=target.path,
+                list.Add(new DisplayInfo {Id=key,Bounds=screen.Bounds,Number=number,Model=(target.name??"").Trim(),
+                    DevicePath=target.path,
                     Primary=screen.Primary,Embedded=builtin});
             }
             list.Sort((a,b)=>a.Embedded!=b.Embedded?(a.Embedded?-1:1):String.CompareOrdinal(a.Name,b.Name));
@@ -86,10 +86,13 @@ internal static class InternalDisplay {
 }
 
 internal sealed class DisplayInfo {
-    public string Id,Name,DevicePath;
+    public string Id,Number,Model,DevicePath;
+    public string Name {
+        get {return Number+" · "+(Embedded?Ui.BuiltIn:string.IsNullOrWhiteSpace(Model)?Ui.Monitor:Model);}
+    }
     public Rectangle Bounds;
     public bool Primary,Embedded;
     public bool Same(DisplayInfo other) {
-        return Id==other.Id && Bounds==other.Bounds && Name==other.Name && Primary==other.Primary && DevicePath==other.DevicePath;
+        return Id==other.Id && Bounds==other.Bounds && Number==other.Number && Model==other.Model && Embedded==other.Embedded && Primary==other.Primary && DevicePath==other.DevicePath;
     }
 }

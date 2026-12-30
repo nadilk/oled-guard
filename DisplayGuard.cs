@@ -52,16 +52,31 @@ internal sealed class DisplayGuard : Form {
     bool shadePreview;
     internal bool Protected {get{return Dimmed || shadePreview;}}
     internal bool Dimmed {get{return IsHandleCreated && IsWindowVisible(Handle);}}
-    string ProtectedStatus {get{
-        if(shadePreview) return "Курсор на экране";
-        return shadeOpacity>0?Guard.ModeLabel(shadeOpacity):"Экран затемнён";
+    DisplayState state;
+    internal string Status {get{
+        switch(state) {
+            case DisplayState.InUse: return Ui.T("Display in use","Экран используется");
+            case DisplayState.Waiting: return Ui.Waiting;
+            case DisplayState.DesktopUnavailable: return Ui.T("Waiting for desktop","Ожидание рабочего стола");
+            case DisplayState.CaptureUnavailable: return Ui.T("Screen capture unavailable","Захват недоступен");
+            case DisplayState.Confirming: return Ui.T("Checking for changes","Проверка изменения");
+            case DisplayState.Moving: return Ui.T("Motion detected","Есть движение");
+            case DisplayState.CheckingDisplay: return Ui.T("Checking display","Проверка экрана");
+            case DisplayState.PowerChanged: return Ui.T("Power state changed","Изменение питания");
+            case DisplayState.CaptureExclusionFailed: return Ui.T("Can't exclude overlay from capture","Нельзя исключить маску");
+            case DisplayState.CheckingSize: return Ui.T("Checking display size","Проверка размеров");
+            case DisplayState.Countdown: return Guard.Countdown(settings.Delay,elapsed.Elapsed.TotalSeconds);
+            case DisplayState.Protected:
+                if(shadePreview) return Ui.T("Pointer on display","Курсор на экране");
+                return shadeOpacity>0?Guard.ModeLabel(shadeOpacity):Ui.T("Display dimmed","Экран затемнён");
+            default: return Ui.T("Analyzing screen","Оценка изображения");
+        }
     }}
     internal bool WaitingForPointer {get{return visit.Pending;}}
     uint? lastInput;
     int session,generation;
     bool suspended,reopen,confirming;
     bool busy,tracking,stopping,counting;
-    internal string Status {get;private set;}
     internal DisplayGuard(DisplayInfo display,Preferences settings,int count) {
         this.display=display;
         this.settings=settings;
@@ -75,7 +90,7 @@ internal sealed class DisplayGuard : Form {
         // sets the topmost position and NOACTIVATE together on first display.
         Text="OLED Guard"; Size=new Size(100,100);
         if(shadeOpacity>0) {Enabled=false;Opacity=shadeOpacity/100.0;}
-        Status="Оценка изображения";
+        state=DisplayState.Analyzing;
     }
     protected override bool ShowWithoutActivation {get {return true;}}
     protected override CreateParams CreateParams {
@@ -112,7 +127,7 @@ internal sealed class DisplayGuard : Form {
             shadePreview=visit.Pending;
             if(shadePreview) HideMask();
             else if(!Protect()) return false;
-            Status=ProtectedStatus;
+            state=DisplayState.Protected;
         }
         return ready;
     }
@@ -143,7 +158,7 @@ internal sealed class DisplayGuard : Form {
         if(!visit.Pending) {
             // Focus can disappear between the overlay check and reading input.
             if(OverlayProbe.DesktopUnavailable()) SuspendCapture();
-            else Wake("Экран используется");
+            else Wake(DisplayState.InUse);
         }
         return false;
     }
@@ -151,7 +166,7 @@ internal sealed class DisplayGuard : Form {
         shadePreview=false;
         HideMask();
     }
-    internal void Wake(string reason) {
+    internal void Wake(DisplayState reason) {
         generation++;
         suspended=confirming=false;settle.Reset();
         if(tracking) {session++;tracking=false;idle.Restart();}
@@ -166,7 +181,7 @@ internal sealed class DisplayGuard : Form {
                 catch(InvalidOperationException) {}
             });
         }
-        Status=reason;
+        state=reason;
     }
     internal void SuspendCapture() {
         if(!suspended) {
@@ -175,13 +190,13 @@ internal sealed class DisplayGuard : Form {
             elapsed.Stop();
             suspended=true;
             confirming=false;
-            Status="Ожидание рабочего стола";
+            state=DisplayState.DesktopUnavailable;
         }
         settle.Reset();
     }
-    internal bool HandleOverlay(OverlayProbe.State state) {
-        if(state==OverlayProbe.State.Clear) return false;
-        if(state==OverlayProbe.State.Activity) Wake("Экран используется");
+    internal bool HandleOverlay(OverlayProbe.State overlay) {
+        if(overlay==OverlayProbe.State.Clear) return false;
+        if(overlay==OverlayProbe.State.Activity) Wake(DisplayState.InUse);
         else {
             SuspendCapture();
             if(Protected && !OverlayProbe.DesktopUnavailable()) ReadyToSample(true);
@@ -189,7 +204,7 @@ internal sealed class DisplayGuard : Form {
         return true;
     }
     internal void Tick() {
-        if(Protected && !suspended && !confirming) Status=ProtectedStatus;
+        if(Protected && !suspended && !confirming) state=DisplayState.Protected;
         IntPtr bar;
         if(HandleOverlay(OverlayProbe.Inspect(panel,Dimmed?Handle:IntPtr.Zero,out bar))) return;
         if(suspended && !settle.IsRunning) settle.Start();
@@ -198,7 +213,7 @@ internal sealed class DisplayGuard : Form {
         if(!ReadyToSample() || settling) return;
         if(bar!=IntPtr.Zero && Dimmed) RestoreAboveTaskbar(Handle,bar);
         if(busy) {
-            if(lastSample.ElapsedMilliseconds>5000) Wake("Захват недоступен");
+            if(lastSample.ElapsedMilliseconds>5000) Wake(DisplayState.CaptureUnavailable);
             return;
         }
         if(suspended) {
@@ -206,7 +221,7 @@ internal sealed class DisplayGuard : Form {
             reopen=true;
             lastSample.Reset();
         }
-        if(counting && !Protected && !confirming) Status=Guard.Countdown(settings.Delay,elapsed.Elapsed.TotalSeconds);
+        if(counting && !Protected && !confirming) state=DisplayState.Countdown;
         bool due=counting && !Protected && elapsed.Elapsed.TotalSeconds>=settings.Delay;
         if(lastSample.IsRunning && lastSample.ElapsedMilliseconds<(confirming?1200:due?250:1950)) return;
         var mask=Handle;
@@ -215,7 +230,7 @@ internal sealed class DisplayGuard : Form {
         reopen=false;
         tracking=busy=true;
         idle.Reset();
-        if(!elapsed.IsRunning && !confirming) Status="Оценка изображения";
+        if(!elapsed.IsRunning && !confirming) state=DisplayState.Analyzing;
         lastSample.Restart();
         ThreadPool.QueueUserWorkItem(delegate {
             Motion.Result? result=null;
@@ -238,9 +253,9 @@ internal sealed class DisplayGuard : Form {
                         if(HandleOverlay(OverlayProbe.Inspect(panel))) return;
                         if(result==Motion.Result.Interrupted) {SuspendCapture();return;}
                         if(!ReadyToSample()) return;
-                        if(!result.HasValue) {Wake("Захват недоступен");lastSample.Restart();return;}
+                        if(!result.HasValue) {Wake(DisplayState.CaptureUnavailable);lastSample.Restart();return;}
                         ApplySample(result.Value);
-                    } catch {Wake("Ожидание экрана");}
+                    } catch {Wake(DisplayState.Waiting);}
                 });
             } catch(InvalidOperationException) {}
         });
@@ -251,7 +266,7 @@ internal sealed class DisplayGuard : Form {
         if(counting && !confirming && (result==Motion.Result.Moving || result==Motion.Result.First)) {
             confirming=true;
             elapsed.Stop();
-            Status="Проверка изменения";
+            state=DisplayState.Confirming;
             return;
         }
         confirming=false;
@@ -261,21 +276,21 @@ internal sealed class DisplayGuard : Form {
             Uncover();
             elapsed.Restart();
             counting=result!=Motion.Result.Moving;
-            Status=counting ? Guard.Countdown(settings.Delay,0) : "Есть движение";
+            state=counting?DisplayState.Countdown:DisplayState.Moving;
             return;
         }
         if(Protected) {
-            Status=ProtectedStatus;
+            state=DisplayState.Protected;
             return;
         }
         counting=true;
         if(elapsed.Elapsed.TotalSeconds<settings.Delay) {
-            Status=Guard.Countdown(settings.Delay,elapsed.Elapsed.TotalSeconds);
+            state=DisplayState.Countdown;
             return;
         }
         var current=InternalDisplay.List();
         if(current.Length!=displayCount || !Array.Exists(current,display.Same)) {
-            Wake("Проверка экрана");return;
+            Wake(DisplayState.CheckingDisplay);return;
         }
         if(!ReadyToSample()) return;
         Protect();
@@ -301,14 +316,14 @@ internal sealed class DisplayGuard : Form {
     }
     internal bool Protect() {
         // Tell Explorer before showing the mask that it is not a fullscreen app.
-        if(!SetProp(Handle,"NonRudeHWND",new IntPtr(1))) {Wake("Ожидание экрана");return false;}
-        if(!SetWindowDisplayAffinity(Handle,0x11)) {Wake("Нельзя исключить маску");return false;}
+        if(!SetProp(Handle,"NonRudeHWND",new IntPtr(1))) {Wake(DisplayState.Waiting);return false;}
+        if(!SetWindowDisplayAffinity(Handle,0x11)) {Wake(DisplayState.CaptureExclusionFailed);return false;}
         // Form.Show can transfer focus from the tray menu on the first show.
         if(!SetWindowPos(Handle,TopmostWindow,panel.Left,panel.Top,panel.Width,panel.Height,
                 NoActivate|ShowWindowFlag|NoOwnerZOrder) || !Dimmed || Bounds!=panel) {
-            Wake("Проверка размеров");return false;
+            Wake(DisplayState.CheckingSize);return false;
         }
-        Status=ProtectedStatus;
+        state=DisplayState.Protected;
         return true;
     }
     protected override void WndProc(ref Message m) {
@@ -319,16 +334,16 @@ internal sealed class DisplayGuard : Form {
         base.OnMouseMove(e);
         if(!Dimmed) return;
         if(displayCount==1) {
-            if(!Available()) Wake("Экран используется");
-        } else if(e.Button!=MouseButtons.None) Wake("Экран используется");
+            if(!Available()) Wake(DisplayState.InUse);
+        } else if(e.Button!=MouseButtons.None) Wake(DisplayState.InUse);
         else if(panel.Contains(Cursor.Position)) visit.Enter(clock.ElapsedMilliseconds);
     }
     protected override void OnMouseLeave(EventArgs e) {
         base.OnMouseLeave(e);
         if(shadeOpacity==0 && !panel.Contains(Cursor.Position)) visit.Leave();
     }
-    protected override void OnMouseWheel(MouseEventArgs e) {Wake("Экран используется");}
-    protected override void OnMouseDown(MouseEventArgs e) {Wake("Экран используется");}
+    protected override void OnMouseWheel(MouseEventArgs e) {Wake(DisplayState.InUse);}
+    protected override void OnMouseDown(MouseEventArgs e) {Wake(DisplayState.InUse);}
     protected override void Dispose(bool disposing) {
         if(disposing && !stopping) {
             stopping=true;
