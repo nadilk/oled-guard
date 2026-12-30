@@ -88,7 +88,7 @@ internal sealed class DisplayGuard : Form {
         BackColor=Color.Black; ShowInTaskbar=false; StartPosition=FormStartPosition.Manual;
         // Form.TopMost activates the hidden handle during creation. Protect()
         // sets the topmost position and NOACTIVATE together on first display.
-        Text="OLED Guard"; Size=new Size(100,100);
+        Text=Edition.Name; Size=new Size(100,100);
         if(shadeOpacity>0) {Enabled=false;Opacity=shadeOpacity/100.0;}
         state=DisplayState.Analyzing;
     }

@@ -7,7 +7,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 internal sealed class Release {
     internal static readonly Version Current=Version.Parse(Application.ProductVersion);
@@ -32,13 +31,6 @@ internal sealed class Release {
         public string browser_download_url {get;set;}
         public int size {get;set;}
     }
-    internal static bool Installed {
-        get {
-            const string key=@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\{CFDB4C37-8B42-4794-BAD3-D3909A5BFE69}_is1";
-            return String.Equals(Registry.GetValue(key,"DisplayIcon",null) as string,
-                Application.ExecutablePath,StringComparison.OrdinalIgnoreCase);
-        }
-    }
     internal static Release Parse(string json,bool portable) {
         var data=new JavaScriptSerializer().Deserialize<Metadata>(json);
         Version v;
@@ -46,7 +38,7 @@ internal sealed class Release {
             !Regex.IsMatch(data.tag_name??"",@"\Av[0-9]+\.[0-9]+\.[0-9]+\z") ||
             !Version.TryParse(data.tag_name.Substring(1),out v) || "v"+v!=data.tag_name)
             throw new InvalidDataException(Ui.T("Invalid release information.","Неверные данные релиза."));
-        string name=portable?"OLED-Guard.exe":"OLED-Guard-Setup-"+v+"-x64.exe";
+        string name=portable?Edition.PortableFile:"OLED-Guard-Setup-"+v+"-x64.exe";
         string url=Page+"/download/v"+v+"/"+name;
         var matches=Array.FindAll(data.assets,a=>a!=null && a.name==name);
         if(matches.Length!=1 || matches[0].browser_download_url!=url ||
@@ -90,7 +82,7 @@ internal sealed class Release {
         ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
         using(var buffer=new MemoryStream()) {
             Fetch("https://api.github.com/repos/"+Repository+"/releases/latest",buffer,1048576);
-            return Parse(Encoding.UTF8.GetString(buffer.ToArray()),!Installed);
+            return Parse(Encoding.UTF8.GetString(buffer.ToArray()),Edition.Portable);
         }
     }
     internal static bool Matches(Stream file,int size,string digest) {
@@ -112,7 +104,7 @@ internal sealed class Release {
         return path;
     }
     internal void Install(string path) {
-        if(Version<=Current || Installed==Portable) throw new InvalidOperationException(Ui.T("Check for updates again.","Повторите проверку обновлений."));
+        if(Version<=Current || Edition.Portable!=Portable) throw new InvalidOperationException(Ui.T("Check for updates again.","Повторите проверку обновлений."));
         using(var input=File.OpenRead(path)) {
             if(!Matches(input,Size,Digest)) throw new InvalidDataException(Ui.T("Could not verify the update.","Не удалось проверить обновление."));
             if(!Portable) {
@@ -131,6 +123,9 @@ internal sealed class Release {
         Application.ExitThread();
     }
     internal static void CleanCache() {
+        // Portable updates replace the EXE in its own directory. There is no
+        // installer cache there, and a nearby Updates folder may be unrelated.
+        if(Edition.Portable) return;
         string folder=Path.Combine(Path.GetDirectoryName(Preferences.FilePath),"Updates");
         try {
             if(!Directory.Exists(folder)) return;

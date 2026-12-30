@@ -8,8 +8,11 @@ internal sealed class Preferences {
     internal static readonly int[] PointerDelays={100,200,400,500,1000};
     internal static readonly int[] ShadeLevels={60,70,75,80,85,90,95};
     internal static string FilePath {
-        get {return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "OLED-Guard","settings.ini");}
+        get {
+            string folder=Edition.Portable?System.Windows.Forms.Application.StartupPath:
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OLED-Guard");
+            return Path.Combine(folder,"settings.ini");
+        }
     }
     internal readonly HashSet<string> Selected=new HashSet<string>{"Internal"};
     internal string Language="auto";

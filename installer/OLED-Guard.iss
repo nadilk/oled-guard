@@ -3,7 +3,8 @@
 #ifndef ReleaseDir
   #define ReleaseDir "..\..\releases"
 #endif
-#define Version GetStringFileInfo(ReleaseDir + "\" + Exe, "ProductVersion")
+#define Payload AddBackslash(SourcePath) + "..\build\installed\" + Exe
+#define Version GetStringFileInfo(Payload, "ProductVersion")
 
 [Setup]
 AppId={{CFDB4C37-8B42-4794-BAD3-D3909A5BFE69}
@@ -42,7 +43,7 @@ en.CloseGuard=Close OLED Guard from the system tray and retry.
 ru.CloseGuard=Закройте OLED Guard через меню в трее и повторите попытку.
 
 [Files]
-Source: "{#ReleaseDir}\{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#Product}"; Filename: "{app}\{#Exe}"; WorkingDir: "{app}"

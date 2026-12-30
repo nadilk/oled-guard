@@ -12,12 +12,14 @@ OLED Guard dims a display when you’re not using it and the picture stays still
 
 ## Getting started
 
-1. Run `OLED-Guard-Setup-…-x64.exe` or download `OLED-Guard.exe` to use the app without installing it.
+1. Run `OLED-Guard-Setup-…-x64.exe` or put `OLED-Guard-Portable.exe` in its own writable folder and run it there.
 2. Right-click the tray icon and open **Monitors**. Select the displays you want to dim. By default, only the laptop’s built-in display is selected.
 3. Under **Protection mode**, choose **Full blackout** or a **Black overlay**. Higher percentages make the overlay darker. Your Windows brightness setting stays the same.
 4. Set **Delay** to choose how long to wait before dimming. The default is three minutes.
 
-To change the language, open **Language / Язык** in the tray menu. The app defaults to Russian on Russian-language Windows installations and English everywhere else.
+**Portable** keeps `settings.ini` next to the executable. Move both files together. The installed version keeps its settings in `%LOCALAPPDATA%\OLED-Guard\settings.ini`. Exit one copy before starting the other.
+
+Switch languages in the tray under **Language / Язык**.
 
 For multiple monitors, choose **Extend** in Windows. Moving the pointer onto a dimmed display immediately removes the translucent overlay. If you move it back quickly, the overlay returns without restarting the timer.
 

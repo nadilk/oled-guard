@@ -10,7 +10,7 @@ internal sealed class Startup {
     internal Startup() : this(Environment.GetFolderPath(Environment.SpecialFolder.Startup),Application.ExecutablePath) {}
     internal Startup(string folder,string executable) {
         if(String.IsNullOrEmpty(folder)) throw new DirectoryNotFoundException();
-        path=Path.Combine(folder,"OLED Guard.lnk");
+        path=Path.Combine(folder,Edition.Name+".lnk");
         exe=Path.GetFullPath(executable);
     }
     static void Shortcut(string link,Action<dynamic> callback) {
@@ -42,7 +42,7 @@ internal sealed class Startup {
             if(String.Equals(target,exe,StringComparison.OrdinalIgnoreCase)) File.Delete(path);
             return;
         }
-        if(target!=null && !String.Equals(Path.GetFileName(target),"OLED-Guard.exe",StringComparison.OrdinalIgnoreCase)
+        if(target!=null && !String.Equals(Path.GetFileName(target),Edition.Portable?Edition.PortableFile:"OLED-Guard.exe",StringComparison.OrdinalIgnoreCase)
            && !String.Equals(target,exe,StringComparison.OrdinalIgnoreCase))
             throw new IOException(Ui.T("Another program already uses this shortcut name.","Имя ярлыка уже используется другой программой."));
         Shortcut(path,item=>{
@@ -50,7 +50,7 @@ internal sealed class Startup {
             item.Arguments="";
             item.WorkingDirectory=Path.GetDirectoryName(exe);
             item.IconLocation=exe+",0";
-            item.Description="OLED Guard";
+            item.Description=Edition.Name;
             item.Save();
         });
         if(!Registered) throw new IOException(Ui.T("Could not verify the shortcut.","Не удалось проверить ярлык."));

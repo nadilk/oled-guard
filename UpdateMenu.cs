@@ -43,7 +43,7 @@ internal sealed class UpdateMenu : IDisposable {
         if(prefs.CheckUpdates) {timer.Interval=15000;timer.Start();}
     }
     void Notify(string message,bool error=false) {
-        tray.ShowBalloonTip(5500,"OLED Guard",message,error?ToolTipIcon.Warning:ToolTipIcon.Info);
+        tray.ShowBalloonTip(5500,Edition.Name,message,error?ToolTipIcon.Warning:ToolTipIcon.Info);
     }
     internal void RefreshLanguage() {
         menu.Text=!busy?Ui.T("Updates · ","Обновления · ")+Release.Current:
@@ -101,7 +101,7 @@ internal sealed class UpdateMenu : IDisposable {
                     if(manual || changed) Notify(AvailableText(latest)+Ui.T(". Install it from the tray menu.",". Обновление можно установить из меню в трее."));
                 } else {
                     available=null;
-                    if(manual) Notify(String.Format(Ui.T("OLED Guard {0} is up to date.","Установлена актуальная версия {0}."),Release.Current));
+                    if(manual) Notify(String.Format(Ui.T(Edition.Name+" {0} is up to date.","Установлена актуальная версия {0}."),Release.Current));
                 }
             };
         },manual);
@@ -109,8 +109,8 @@ internal sealed class UpdateMenu : IDisposable {
     void BeginInstall() {
         var release=available;
         if(busy || release==null || MessageBox.Show(String.Format(Ui.T(
-            "Download OLED Guard {0} from GitHub and restart the app?\n\nYour settings will be kept.",
-            "Скачать OLED Guard {0} с GitHub и перезапустить приложение?\n\nНастройки сохранятся."),release.Version),"OLED Guard",
+            "Download {0} {1} from GitHub and restart the app?\n\nYour settings will be kept.",
+            "Скачать {0} {1} с GitHub и перезапустить приложение?\n\nНастройки сохранятся."),Edition.Name,release.Version),Edition.Name,
             MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes || disposed) return;
         Run(true,delegate {
             string path=release.Download();

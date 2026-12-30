@@ -6,8 +6,8 @@ using System.Globalization;
 using System.Windows.Forms;
 
 class Tests {
-    static bool Invalid(string json) {
-        try {Release.Parse(json,false);return false;}
+    static bool Invalid(string json,bool portable=false) {
+        try {Release.Parse(json,portable);return false;}
         catch(InvalidDataException) {return true;}
     }
     static void TestUpdates() {
@@ -19,7 +19,12 @@ class Tests {
         json=json.Replace('\'','"');
         var setup=Release.Parse(json,false);
         Check("numeric stable version",setup.Version>new Version("1.9.0") && !setup.Portable);
-        Check("portable asset",Release.Parse(json.Replace(name,"OLED-Guard.exe"),true).Portable);
+        var standalone=json.Replace(name,"OLED-Guard-Portable.exe");
+        var portable=Release.Parse(standalone,true);
+        Check("portable asset",portable.Portable && portable.Url.EndsWith("/OLED-Guard-Portable.exe"));
+        Check("editions never cross-update",Invalid(json,true) && Invalid(standalone));
+        Check("reject legacy asset as portable",Invalid(json.Replace(name,"OLED-Guard.exe"),true));
+        Check("reject mismatched portable URL",Invalid(standalone.Replace("/OLED-Guard-Portable.exe","/OLED-Guard.exe"),true));
         Check("reject pre-release",Invalid(json.Replace("false","true")) &&
             Invalid(json.Replace("1.10.0","1.10.0-beta")));
         Check("reject draft",Invalid(json.Replace("\"draft\":false","\"draft\":true")));
@@ -38,6 +43,16 @@ class Tests {
     static void Check(string test, bool ok) {
         if(!ok) throw new Exception(test);
         Console.WriteLine("PASS "+test);
+    }
+    static void TestEdition() {
+#if PORTABLE
+        Check("portable identity",Edition.Portable && Application.ProductName=="OLED Guard Portable");
+        Check("portable settings follow executable",Preferences.FilePath==Path.Combine(Application.StartupPath,"settings.ini"));
+#else
+        Check("installed identity",!Edition.Portable && Application.ProductName=="OLED Guard");
+        Check("installed settings remain in LocalAppData",Preferences.FilePath==Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OLED-Guard","settings.ini"));
+#endif
     }
     [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
     static extern IntPtr GetProp(IntPtr handle,string key);
@@ -226,6 +241,7 @@ class Tests {
     [STAThread]
     static void Main() {
         Ui.Use("ru");
+        TestEdition();
         TestLanguages();
         TestUpdates();
         TestCoveredDisplay();
@@ -236,10 +252,12 @@ class Tests {
         var testFolder=Path.Combine(Path.GetTempPath(),"OLED-Guard-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(testFolder);
         try {
-            var toggle=new Startup(testFolder,Path.Combine(testFolder,"OLED-Guard.exe"));
+            var toggle=new Startup(testFolder,Path.Combine(testFolder,Edition.Portable?"OLED-Guard-Portable.exe":"OLED-Guard.exe"));
             Check("no shortcut initially",!toggle.Registered);
             toggle.Set(true);
             Check("enable login",toggle.Registered);
+            Check("separate startup shortcuts",File.Exists(Path.Combine(testFolder,
+                Edition.Portable?"OLED Guard Portable.lnk":"OLED Guard.lnk")));
             toggle.Set(false);
             Check("disable login",!toggle.Registered);
         } finally {Directory.Delete(testFolder);}

@@ -10,7 +10,8 @@ internal sealed class Guard : Form {
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point mouse);
     const string InstanceName=@"Local\nadilk.OLED-Guard";
-    const string ExitSignal=InstanceName+".Exit";
+    // Both editions control the same displays, but one must not stop the other.
+    static readonly string ExitSignal=InstanceName+(Edition.Portable?".Portable.Exit":".Exit");
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
     readonly System.Windows.Forms.Timer pointerTimer=new System.Windows.Forms.Timer {Interval=15};
     readonly NotifyIcon tray=new NotifyIcon();
@@ -132,7 +133,11 @@ internal sealed class Guard : Form {
     void SavePreferences() {
         try {preferences.Save(settingsPath);}
         catch(Exception e) {
-            tray.ShowBalloonTip(4500,"OLED Guard",Ui.T("Could not save settings. ","Не удалось сохранить настройки. ")+e.Message,ToolTipIcon.Warning);
+            string reason=Edition.Portable?
+                Ui.T("Cannot save settings.ini beside the app. Use a writable folder. ",
+                    "Не удалось сохранить settings.ini рядом с программой. Выберите папку с правом записи. "):
+                Ui.T("Could not save settings. ","Не удалось сохранить настройки. ");
+            tray.ShowBalloonTip(4500,Edition.Name,reason+e.Message,ToolTipIcon.Warning);
         }
     }
     void ConfigureMask(DisplayInfo d) {
@@ -279,7 +284,7 @@ internal sealed class Guard : Form {
     void SetStatus(string text) {
         if(status.Text==text) return;
         status.Text=text;
-        tray.Text="OLED Guard · "+text;
+        tray.Text=Edition.Name+" · "+text;
     }
     void RefreshStatus() {
         int selected=0,covered=0;
@@ -340,10 +345,10 @@ internal sealed class Guard : Form {
             login.Checked=startup.Registered;
             bool blocked=login.Checked && startup.DisabledByWindows;
             login.Text=blocked?Ui.T("Startup disabled in Windows","Запуск при входе отключён в Windows"):Ui.Login;
-            if(blocked && toggle) tray.ShowBalloonTip(5000,"OLED Guard",
-                Ui.T("Enable OLED Guard in Windows Settings → Apps → Startup.","Разреши запуск в параметрах Windows → Приложения → Автозагрузка."),ToolTipIcon.Info);
+            if(blocked && toggle) tray.ShowBalloonTip(5000,Edition.Name,
+                Ui.T("Enable "+Edition.Name+" in Windows Settings → Apps → Startup.","Разреши запуск в параметрах Windows → Приложения → Автозагрузка."),ToolTipIcon.Info);
         } catch(Exception e) {
-            if(toggle) tray.ShowBalloonTip(5000,"OLED Guard",e.Message,ToolTipIcon.Warning);
+            if(toggle) tray.ShowBalloonTip(5000,Edition.Name,e.Message,ToolTipIcon.Warning);
         }
     }
     static void RequestExit() {
@@ -387,7 +392,7 @@ internal sealed class Guard : Form {
         using(var app=new Guard(settings,Preferences.FilePath)) {
             var handle=app.Handle;
             if(Array.IndexOf(args,"--check")>=0) {
-                Console.WriteLine(Ui.T("OLED Guard {0}, active {1}, updates {2}","OLED Guard {0}, защита {1}, обновления {2}"),Release.Current,Ui.YesNo(app.active.Checked),Ui.YesNo(app.preferences.CheckUpdates));
+                Console.WriteLine(Edition.Name+Ui.T(" {0}, active {1}, updates {2}"," {0}, защита {1}, обновления {2}"),Release.Current,Ui.YesNo(app.active.Checked),Ui.YesNo(app.preferences.CheckUpdates));
                 Console.WriteLine(ModeLabel(app.preferences.ShadeOpacity));
                 Console.WriteLine(app.pointerDelay.Text);
                 foreach(var d in InternalDisplay.List()) {

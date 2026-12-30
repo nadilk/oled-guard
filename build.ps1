@@ -21,18 +21,24 @@ try {
               '/r:System.Web.Extensions.dll','/win32icon:assets\OLED-Guard.ico','/resource:assets\OLED-Guard.ico,OLED-Guard.ico'
     $sources = 'Guard.cs','Ui.cs','DisplayGuard.cs','OverlayProbe.cs','Updates.cs','Motion.cs','DesktopCapture.cs','Preferences.cs','OledTaskbar.cs',
                'Startup.cs','InternalDisplay.cs','Version.cs','UpdateMenu.cs'
-    $testExe = Join-Path $env:TEMP ("OLED-Tests-" + [Guid]::NewGuid().ToString('N') + ".exe")
-    try {
-        & $compiler @common /main:Tests "/out:$testExe" @sources Tests.cs
-        if ($LASTEXITCODE) { throw 'Tests did not compile' }
-        & $testExe
-        if ($LASTEXITCODE) { throw 'Tests failed' }
-    } finally {
-        if (Test-Path -LiteralPath $testExe) { Remove-Item -LiteralPath $testExe }
+    foreach ($edition in 'INSTALLED','PORTABLE') {
+        $testExe = Join-Path $env:TEMP ("OLED-Tests-" + [Guid]::NewGuid().ToString('N') + ".exe")
+        try {
+            Write-Output "Testing $edition"
+            & $compiler @common "/define:$edition" /main:Tests "/out:$testExe" @sources Tests.cs
+            if ($LASTEXITCODE) { throw 'Tests did not compile' }
+            & $testExe
+            if ($LASTEXITCODE) { throw 'Tests failed' }
+        } finally {
+            if (Test-Path -LiteralPath $testExe) { Remove-Item -LiteralPath $testExe }
+        }
     }
-    & $compiler @common /target:winexe "/out:$releaseDir\OLED-Guard.exe" @sources
-    if ($LASTEXITCODE) { throw 'Build failed' }
+    & $compiler @common /define:PORTABLE /target:winexe "/out:$releaseDir\OLED-Guard-Portable.exe" @sources
+    if ($LASTEXITCODE) { throw 'Portable build failed' }
     if ($Iscc) {
+        New-Item -ItemType Directory -Path 'build\installed' -Force | Out-Null
+        & $compiler @common /define:INSTALLED /target:winexe /out:build\installed\OLED-Guard.exe @sources
+        if ($LASTEXITCODE) { throw 'Installed build failed' }
         & $Iscc /Q "/DReleaseDir=$releaseDir" installer\OLED-Guard.iss
         if ($LASTEXITCODE) { throw 'Installer build failed' }
     }
