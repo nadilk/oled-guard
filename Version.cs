@@ -3,9 +3,9 @@ using System.Reflection;
 [assembly: AssemblyProduct(Edition.Name)]
 [assembly: AssemblyDescription(Edition.Name)]
 [assembly: AssemblyCompany("nadilk")]
-[assembly: AssemblyVersion("2.2.0")]
-[assembly: AssemblyFileVersion("2.2.0")]
-[assembly: AssemblyInformationalVersion("2.2.0")]
+[assembly: AssemblyVersion("2.2.1")]
+[assembly: AssemblyFileVersion("2.2.1")]
+[assembly: AssemblyInformationalVersion("2.2.1")]
 
 // The binary determines its storage and update channel, even if renamed.
 internal static class Edition {

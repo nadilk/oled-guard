@@ -148,6 +148,50 @@ class Tests {
             }
         }
     }
+    static void TestPointerShade() {
+        var desktop=SystemInformation.VirtualScreen;
+        var display=new DisplayInfo {Bounds=new Rectangle(desktop.Left-512,desktop.Top-512,96,96)};
+        using(var pointer=new DimmedPointer()) {
+            pointer.Create(Cursors.Arrow.Handle,85);
+            pointer.Create(IntPtr.Zero,85);
+            Check("hidden pointer stays hidden",pointer.Handle==IntPtr.Zero);
+            pointer.Create(Cursors.Arrow.Handle,0);
+            Check("blackout has no pointer",pointer.Handle==IntPtr.Zero);
+        }
+        foreach(int opacity in Preferences.ShadeLevels) {
+            using(var mask=new DisplayGuard(display,new Preferences {ShadeOpacity=opacity},1)) {
+                var active=GetActiveWindow();
+                Check("single display accepts pointer without activation "+opacity,
+                    mask.Enabled && mask.Protect() && active==GetActiveWindow());
+                mask.Wake(DisplayState.InUse);
+                Check("single display releases mask "+opacity,!mask.Dimmed && !mask.Protected);
+            }
+            foreach(var source in new[]{Cursors.Arrow,Cursors.IBeam,Cursors.Hand}) {
+                var pointer=new DimmedPointer();
+                using(pointer) {
+                    pointer.Create(source.Handle,opacity);
+                    Check("private cursor "+source+" "+opacity,pointer.Handle!=IntPtr.Zero && pointer.Handle!=source.Handle);
+                    var copy=new Cursor(pointer.Handle);
+                    Check("cursor hotspot "+source+" "+opacity,copy.HotSpot==source.HotSpot);
+                    using(var before=DimmedPointer.Render(source.Handle,source.Size,Color.Black))
+                    using(var after=DimmedPointer.Render(copy.Handle,source.Size,Color.Black))
+                    using(var light=DimmedPointer.Render(copy.Handle,source.Size,Color.White)) {
+                        int difference=0,transparent=0,covered=0;
+                        for(int y=0;y<before.Height;y++) for(int x=0;x<before.Width;x++) {
+                            int expected=before.GetPixel(x,y).R*(100-opacity)/100;
+                            int actual=after.GetPixel(x,y).R;
+                            difference=Math.Max(difference,Math.Abs(expected-actual));
+                            if(light.GetPixel(x,y).R==255 && actual==0) transparent++;
+                            if(light.GetPixel(x,y).R<255) covered++;
+                        }
+                        Check("dimmed pixels and transparent background "+source+" "+opacity+" error "+difference,
+                            difference<=2 && transparent>0 && covered>0);
+                    }
+                }
+                Check("cursor released "+source+" "+opacity,pointer.Handle==IntPtr.Zero);
+            }
+        }
+    }
     static void TestShade() {
         var desktop=System.Windows.Forms.SystemInformation.VirtualScreen;
         var panel=new Rectangle(desktop.Left-512,desktop.Top-512,96,96);
@@ -246,6 +290,7 @@ class Tests {
         TestUpdates();
         TestCoveredDisplay();
         TestTaskbarOrder();
+        TestPointerShade();
         TestShade();
         Check("internal laptop connection",InternalDisplay.Embedded(0x80000000) && InternalDisplay.Embedded(11));
         Check("exclude HDMI and external DP",!InternalDisplay.Embedded(5) && !InternalDisplay.Embedded(10));

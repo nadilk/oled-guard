@@ -21,6 +21,8 @@ OLED Guard dims a display when you’re not using it and the picture stays still
 
 Switch languages in the tray under **Language / Язык**.
 
+With one display, the pointer dims along with the screen. Move the mouse or press a key to clear the overlay. If you click without moving the mouse first, that click only wakes the display.
+
 For multiple monitors, choose **Extend** in Windows. Moving the pointer onto a dimmed display immediately removes the translucent overlay. If you move it back quickly, the overlay returns without restarting the timer.
 
 **When you share your screen, others may see the windows beneath the overlay.** OLED Guard compares frames locally and never saves screenshots.

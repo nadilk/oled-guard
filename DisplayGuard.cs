@@ -36,6 +36,7 @@ internal sealed class PointerVisit {
 internal sealed class DisplayGuard : Form {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
     readonly Stopwatch elapsed=new Stopwatch(), lastSample=new Stopwatch(), idle=new Stopwatch();
     readonly Motion motion=new Motion();
@@ -43,6 +44,7 @@ internal sealed class DisplayGuard : Form {
     readonly DisplayInfo display;
     readonly Preferences settings;
     readonly int displayCount;
+    readonly DimmedPointer pointer;
     [StructLayout(LayoutKind.Sequential)] struct LastInput {public uint size,tick;}
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput input);
     readonly Stopwatch settle=new Stopwatch();
@@ -83,13 +85,14 @@ internal sealed class DisplayGuard : Form {
         shadeOpacity=settings.ShadeOpacity;
         visit=new PointerVisit(settings);
         displayCount=count;
+        if(count==1) pointer=new DimmedPointer();
         panel=display.Bounds;
         AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None;
         BackColor=Color.Black; ShowInTaskbar=false; StartPosition=FormStartPosition.Manual;
         // Form.TopMost activates the hidden handle during creation. Protect()
         // sets the topmost position and NOACTIVATE together on first display.
         Text=Edition.Name; Size=new Size(100,100);
-        if(shadeOpacity>0) {Enabled=false;Opacity=shadeOpacity/100.0;}
+        if(shadeOpacity>0) {Enabled=count==1;Opacity=shadeOpacity/100.0;}
         state=DisplayState.Analyzing;
     }
     protected override bool ShowWithoutActivation {get {return true;}}
@@ -97,7 +100,10 @@ internal sealed class DisplayGuard : Form {
         get {
             var p=base.CreateParams;
             p.ExStyle |= 0x08000080; // NOACTIVATE | TOOLWINDOW
-            if(shadeOpacity>0) p.ExStyle |= 0x00080020; // LAYERED | TRANSPARENT: pass input through
+            if(shadeOpacity>0) {
+                p.ExStyle |= 0x00080000; // LAYERED
+                if(displayCount!=1) p.ExStyle |= 0x20; // TRANSPARENT: pass input through
+            }
             return p;
         }
     }
@@ -313,20 +319,31 @@ internal sealed class DisplayGuard : Form {
     }
     void HideMask() {
         if(Dimmed) ShowWindow(Handle,0); // SW_HIDE
+        if(pointer!=null) pointer.Dispose();
     }
     internal bool Protect() {
         // Tell Explorer before showing the mask that it is not a fullscreen app.
         if(!SetProp(Handle,"NonRudeHWND",new IntPtr(1))) {Wake(DisplayState.Waiting);return false;}
         if(!SetWindowDisplayAffinity(Handle,0x11)) {Wake(DisplayState.CaptureExclusionFailed);return false;}
+        if(pointer!=null && !Dimmed) pointer.Capture(shadeOpacity);
         // Form.Show can transfer focus from the tray menu on the first show.
         if(!SetWindowPos(Handle,TopmostWindow,panel.Left,panel.Top,panel.Width,panel.Height,
                 NoActivate|ShowWindowFlag|NoOwnerZOrder) || !Dimmed || Bounds!=panel) {
             Wake(DisplayState.CheckingSize);return false;
         }
+        // A stationary mouse may not cause a fresh WM_SETCURSOR on show.
+        Point mouse;
+        if(pointer!=null && GetCursorPos(out mouse) && WindowFromPoint(mouse)==Handle)
+            pointer.Apply();
         state=DisplayState.Protected;
         return true;
     }
     protected override void WndProc(ref Message m) {
+        if(m.Msg==0x20 && pointer!=null && Dimmed) { // WM_SETCURSOR
+            pointer.Apply();
+            m.Result=new IntPtr(1);
+            return;
+        }
         if(m.Msg==0x21) {m.Result=new IntPtr(3);return;} // WM_MOUSEACTIVATE -> MA_NOACTIVATE
         base.WndProc(ref m);
     }
@@ -347,6 +364,7 @@ internal sealed class DisplayGuard : Form {
     protected override void Dispose(bool disposing) {
         if(disposing && !stopping) {
             stopping=true;
+            HideMask();
             if(busy) ThreadPool.QueueUserWorkItem(delegate {lock(motion) motion.Dispose();});
             else motion.Dispose();
         }
